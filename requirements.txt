@@ -1,0 +1,28 @@
+# Core Dependencies
+langchain==0.3.7
+langchain-community==0.3.7
+langchain-core==0.3.15
+langchain-text-splitters==0.3.2
+langchain-google-genai==2.0.5
+
+# Google Gemini
+google-generativeai==0.8.3
+
+# Streamlit
+streamlit==1.39.0
+
+# Vector Store
+chromadb==0.5.20
+
+# Embeddings
+sentence-transformers==3.3.1
+
+# Document Processing
+pypdf==5.1.0
+python-docx==1.1.2
+
+# Utilities
+python-dotenv==1.0.1
+
+# Optional but recommended
+watchdog==4.0.0
