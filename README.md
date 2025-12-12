@@ -1,4 +1,12 @@
 # 🥗 NutriAI - Assistente de Educação Nutricional com RAG Grounded-Only
+
+<div align="center">
+
+![NutriAI](https://img.shields.io/badge/NutriAI-v4.0-success?style=for-the-badge&logo=streamlit)
+![Python](https://img.shields.io/badge/Python-3.10+-blue?style=for-the-badge&logo=python)
+![Gemini](https://img.shields.io/badge/Gemini-2.5--Flash-orange?style=for-the-badge&logo=google)
+![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
+
 **Assistente Inteligente de Nutrição Baseado em Evidências Científicas**
 
 Sistema RAG (Retrieval-Augmented Generation) com validação de citações e interface premium
