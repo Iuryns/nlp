@@ -1,0 +1,16 @@
+{
+  "guia_alimentar_2014.pdf": {
+    "filename": "guia_alimentar_2014.pdf",
+    "source_type": "diretriz_oficial",
+    "evidence_level": "A",
+    "authority": "Ministério da Saúde",
+    "title": "Guia Alimentar para a População Brasileira",
+    "year": 2014,
+    "area": "nutrição_geral",
+    "approved_by": "Coordenação TCC",
+    "approval_date": "2025-12-11",
+    "description": "Diretriz oficial do Ministério da Saúde sobre alimentação saudável para a população brasileira",
+    "file_hash": null,
+    "tags": ["alimentação saudável", "GAPB", "diretriz", "guia alimentar"]
+  }
+}

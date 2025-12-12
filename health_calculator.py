@@ -1,182 +1,435 @@
 # health_calculator.py
 """
-Calculadora de Métricas de Saúde
-IMC, TMB, Água Diária, Calorias, etc.
+Calculadora de Métricas de Saúde e Nutrição
+Versão TCC: 3.0
 """
+
 import logging
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
 
 class HealthCalculator:
     """
     Calculadora de métricas de saúde e nutrição
+    
+    Funcionalidades:
+    - Cálculo de IMC (Índice de Massa Corporal)
+    - Cálculo de TMB (Taxa Metabólica Basal)
+    - Cálculo de GET (Gasto Energético Total)
+    - Classificação de IMC
+    - Recomendações calóricas
     """
     
-    @staticmethod
-    def calcular_imc(peso: float, altura: float) -> Tuple[float, str, str]:
+    # Constantes para cálculos
+    IMC_CATEGORIES = {
+        'abaixo_peso': (0, 18.5),
+        'peso_normal': (18.5, 24.9),
+        'sobrepeso': (25.0, 29.9),
+        'obesidade_grau_1': (30.0, 34.9),
+        'obesidade_grau_2': (35.0, 39.9),
+        'obesidade_grau_3': (40.0, float('inf'))
+    }
+    
+    ACTIVITY_MULTIPLIERS = {
+        'Sedentário (pouco ou nenhum exercício)': 1.2,
+        'Leve (exercício 1-3 dias/semana)': 1.375,
+        'Moderado (exercício 3-5 dias/semana)': 1.55,
+        'Intenso (exercício 6-7 dias/semana)': 1.725,
+        'Muito Intenso (atleta profissional)': 1.9
+    }
+    
+    def __init__(self):
+        """Inicializa calculadora"""
+        logger.debug("HealthCalculator inicializado")
+    
+    def calculate_imc(self, peso: float, altura: float) -> float:
         """
-        Calcula IMC e retorna classificação
+        Calcula IMC (Índice de Massa Corporal)
         
         Args:
             peso: Peso em kg
             altura: Altura em cm
         
         Returns:
-            (imc, classificacao, mensagem_motivacional)
+            IMC calculado
+        
+        Fórmula: IMC = peso (kg) / (altura (m))²
         """
-        altura_m = altura / 100
-        imc = peso / (altura_m ** 2)
+        if peso <= 0 or altura <= 0:
+            raise ValueError("Peso e altura devem ser valores positivos")
         
-        if imc < 18.5:
-            classificacao = "Abaixo do peso"
-            mensagem = "💪 Vamos trabalhar para ganhar massa de forma saudável! Você consegue!"
-        elif 18.5 <= imc < 25:
-            classificacao = "Peso normal"
-            mensagem = "🎉 Parabéns! Você está no peso ideal. Continue assim!"
-        elif 25 <= imc < 30:
-            classificacao = "Sobrepeso"
-            mensagem = "💚 Vamos juntos nessa jornada! Pequenas mudanças fazem grande diferença!"
-        elif 30 <= imc < 35:
-            classificacao = "Obesidade grau I"
-            mensagem = "🌟 Você deu o primeiro passo! Estou aqui para te ajudar todos os dias!"
-        elif 35 <= imc < 40:
-            classificacao = "Obesidade grau II"
-            mensagem = "🚀 Sua saúde é prioridade! Vamos transformar sua vida juntos!"
-        else:
-            classificacao = "Obesidade grau III"
-            mensagem = "❤️ Cada dia é uma nova chance! Estou aqui para te apoiar sempre!"
+        # Converter altura de cm para metros
+        altura_metros = altura / 100
         
-        return round(imc, 2), classificacao, mensagem
+        # Calcular IMC
+        imc = peso / (altura_metros ** 2)
+        
+        logger.debug(f"IMC calculado: {imc:.2f} (peso={peso}kg, altura={altura}cm)")
+        
+        return imc
     
-    @staticmethod
-    def calcular_agua_diaria(peso: float, nivel_atividade: str = "moderado") -> Tuple[int, str]:
+    def classify_imc(self, imc: float) -> Tuple[str, str]:
         """
-        Calcula quantidade de água diária recomendada
+        Classifica o IMC segundo OMS
+        
+        Args:
+            imc: Valor do IMC
+        
+        Returns:
+            Tupla (categoria, descrição)
+        """
+        if imc < 18.5:
+            return ('abaixo_peso', 'Abaixo do Peso')
+        elif 18.5 <= imc < 25.0:
+            return ('peso_normal', 'Peso Normal')
+        elif 25.0 <= imc < 30.0:
+            return ('sobrepeso', 'Sobrepeso')
+        elif 30.0 <= imc < 35.0:
+            return ('obesidade_grau_1', 'Obesidade Grau I')
+        elif 35.0 <= imc < 40.0:
+            return ('obesidade_grau_2', 'Obesidade Grau II')
+        else:
+            return ('obesidade_grau_3', 'Obesidade Grau III')
+    
+    def calculate_tmb(
+        self, 
+        peso: float, 
+        altura: float, 
+        idade: int, 
+        genero: str
+    ) -> float:
+        """
+        Calcula TMB (Taxa Metabólica Basal) pela fórmula de Harris-Benedict revisada
         
         Args:
             peso: Peso em kg
-            nivel_atividade: sedentario, leve, moderado, intenso
+            altura: Altura em cm
+            idade: Idade em anos
+            genero: 'Masculino' ou 'Feminino'
         
         Returns:
-            (ml_agua, mensagem)
+            TMB em kcal/dia
+        
+        Fórmulas Harris-Benedict (1984):
+        - Homens: TMB = 88.362 + (13.397 × peso) + (4.799 × altura) - (5.677 × idade)
+        - Mulheres: TMB = 447.593 + (9.247 × peso) + (3.098 × altura) - (4.330 × idade)
         """
-        # Fórmula base: 35ml por kg
-        agua_base = peso * 35
+        if peso <= 0 or altura <= 0 or idade <= 0:
+            raise ValueError("Valores devem ser positivos")
         
-        # Ajuste por atividade física
-        multiplicador = {
-            "sedentario": 1.0,
-            "leve": 1.1,
-            "moderado": 1.2,
-            "intenso": 1.3
-        }
-        
-        agua_total = int(agua_base * multiplicador.get(nivel_atividade, 1.0))
-        
-        mensagem = f"💧 Sua meta é beber {agua_total}ml de água por dia! Vamos hidratar! 🌊"
-        
-        return agua_total, mensagem
-    
-    @staticmethod
-    def calcular_tmb(peso: float, altura: float, idade: int, genero: str) -> Tuple[int, str]:
-        """
-        Calcula Taxa Metabólica Basal (TMB) usando fórmula de Harris-Benedict
-        
-        Args:
-            peso: kg
-            altura: cm
-            idade: anos
-            genero: masculino ou feminino
-        
-        Returns:
-            (tmb_kcal, mensagem)
-        """
-        if genero.lower() in ["masculino", "homem", "m"]:
+        if genero.lower() in ['masculino', 'homem', 'm']:
             tmb = 88.362 + (13.397 * peso) + (4.799 * altura) - (5.677 * idade)
-        else:
+        elif genero.lower() in ['feminino', 'mulher', 'f']:
             tmb = 447.593 + (9.247 * peso) + (3.098 * altura) - (4.330 * idade)
+        else:
+            # Usar média para 'Outro'
+            tmb_m = 88.362 + (13.397 * peso) + (4.799 * altura) - (5.677 * idade)
+            tmb_f = 447.593 + (9.247 * peso) + (3.098 * altura) - (4.330 * idade)
+            tmb = (tmb_m + tmb_f) / 2
         
-        tmb_int = int(tmb)
-        mensagem = f"🔥 Seu corpo queima {tmb_int} kcal em repouso! Incrível, né?"
+        logger.debug(f"TMB calculada: {tmb:.0f} kcal/dia (gênero={genero})")
         
-        return tmb_int, mensagem
+        return tmb
     
-    @staticmethod
-    def calcular_calorias_objetivo(tmb: int, nivel_atividade: str, objetivo: str) -> Tuple[int, str]:
+    def calculate_get(
+        self,
+        peso: float,
+        altura: float,
+        idade: int,
+        genero: str,
+        nivel_atividade: str
+    ) -> float:
         """
-        Calcula calorias diárias baseadas no objetivo
+        Calcula GET (Gasto Energético Total) = TMB × Fator de Atividade
         
         Args:
-            tmb: Taxa Metabólica Basal
-            nivel_atividade: sedentario, leve, moderado, intenso
-            objetivo: perder_peso, manter_peso, ganhar_peso, ganhar_massa
+            peso: Peso em kg
+            altura: Altura em cm
+            idade: Idade em anos
+            genero: 'Masculino', 'Feminino' ou 'Outro'
+            nivel_atividade: Nível de atividade física
         
         Returns:
-            (calorias_diarias, mensagem)
+            GET em kcal/dia
         """
-        # Fator de atividade
-        fator = {
-            "sedentario": 1.2,
-            "leve": 1.375,
-            "moderado": 1.55,
-            "intenso": 1.725
-        }
+        # Calcular TMB
+        tmb = self.calculate_tmb(peso, altura, idade, genero)
         
-        calorias_manutencao = int(tmb * fator.get(nivel_atividade, 1.2))
+        # Obter multiplicador de atividade
+        multiplier = self.ACTIVITY_MULTIPLIERS.get(nivel_atividade, 1.2)
         
-        # Ajuste por objetivo
-        if objetivo.lower() in ["perder_peso", "perder peso", "emagrecer"]:
-            calorias = calorias_manutencao - 500
-            mensagem = f"🎯 Para perder peso de forma saudável: {calorias} kcal/dia"
-        elif objetivo.lower() in ["ganhar_peso", "ganhar peso", "engordar"]:
-            calorias = calorias_manutencao + 300
-            mensagem = f"📈 Para ganhar peso de forma saudável: {calorias} kcal/dia"
-        elif objetivo.lower() in ["ganhar_massa", "hipertrofia", "ganhar massa muscular"]:
-            calorias = calorias_manutencao + 400
-            mensagem = f"💪 Para ganhar massa muscular: {calorias} kcal/dia"
-        else:
-            calorias = calorias_manutencao
-            mensagem = f"⚖️ Para manter o peso: {calorias} kcal/dia"
+        # Calcular GET
+        get = tmb * multiplier
         
-        return calorias, mensagem
+        logger.debug(
+            f"GET calculado: {get:.0f} kcal/dia "
+            f"(TMB={tmb:.0f}, atividade={nivel_atividade}, mult={multiplier})"
+        )
+        
+        return get
     
-    @staticmethod
-    def get_dica_motivacional(objetivo: str) -> str:
+    def calculate_caloric_target(
+        self,
+        peso: float,
+        altura: float,
+        idade: int,
+        genero: str,
+        nivel_atividade: str,
+        objetivo: str
+    ) -> Dict[str, float]:
         """
-        Retorna dica motivacional baseada no objetivo
+        Calcula meta calórica baseada no objetivo
+        
+        Args:
+            peso: Peso em kg
+            altura: Altura em cm
+            idade: Idade em anos
+            genero: Gênero
+            nivel_atividade: Nível de atividade
+            objetivo: Objetivo do usuário
+        
+        Returns:
+            Dicionário com metas calóricas
         """
-        dicas = {
-            "perder_peso": [
-                "🌟 Lembre-se: Você não precisa ser perfeito, só precisa ser consistente!",
-                "💚 Cada escolha saudável é uma vitória! Celebre seus pequenos progressos!",
-                "🚀 Transformação leva tempo. Confie no processo e em você mesmo!",
-                "✨ Você é mais forte do que pensa! Cada dia é um novo começo!",
-                "🎯 Foco no progresso, não na perfeição! Você está indo muito bem!"
-            ],
-            "ganhar_massa": [
-                "💪 Músculos não crescem da noite pro dia, mas com consistência você chega lá!",
-                "🔥 Cada treino te deixa mais forte! Continue firme!",
-                "🏋️ Proteína + treino + descanso = Ganhos garantidos!",
-                "⚡ Seus músculos estão crescendo! Mantenha o foco!",
-                "🎯 Massa muscular é construída com paciência e dedicação!"
-            ],
-            "manter_peso": [
-                "⚖️ Equilíbrio é a chave! Você está fazendo ótimo!",
-                "🌈 Manter o peso também é uma grande conquista!",
-                "💚 Continue com seus hábitos saudáveis!",
-                "✨ Consistência é seu superpoder!",
-                "🎉 Parabéns por cuidar da sua saúde todos os dias!"
-            ]
-        }
+        # Calcular GET
+        get = self.calculate_get(peso, altura, idade, genero, nivel_atividade)
         
-        import random
-        objetivo_key = objetivo.lower().replace(" ", "_")
+        # Ajustar baseado no objetivo
+        if 'perder peso' in objetivo.lower():
+            # Déficit de 500 kcal/dia = ~0.5kg/semana
+            target = get - 500
+            deficit = -500
+            rate = "~0.5 kg/semana"
         
-        if "perder" in objetivo_key or "emagrecer" in objetivo_key:
-            return random.choice(dicas["perder_peso"])
-        elif "ganhar" in objetivo_key or "massa" in objetivo_key:
-            return random.choice(dicas["ganhar_massa"])
+        elif 'ganhar' in objetivo.lower() and 'massa' in objetivo.lower():
+            # Superávit de 300-500 kcal/dia
+            target = get + 400
+            deficit = 400
+            rate = "~0.3 kg/semana"
+        
+        else:  # Manter peso
+            target = get
+            deficit = 0
+            rate = "manutenção"
+        
+        # Limites de segurança
+        if genero.lower() in ['masculino', 'homem', 'm']:
+            min_calories = 1500
         else:
-            return random.choice(dicas["manter_peso"])
+            min_calories = 1200
+        
+        target = max(target, min_calories)
+        
+        return {
+            'get': get,
+            'target': target,
+            'deficit': deficit,
+            'rate': rate,
+            'min_safe': min_calories
+        }
+    
+    def calculate_macros(
+        self,
+        calorias: float,
+        objetivo: str
+    ) -> Dict[str, Dict[str, float]]:
+        """
+        Calcula distribuição de macronutrientes
+        
+        Args:
+            calorias: Total de calorias alvo
+            objetivo: Objetivo do usuário
+        
+        Returns:
+            Dicionário com macros em gramas e percentuais
+        """
+        # Definir percentuais baseados no objetivo
+        if 'perder peso' in objetivo.lower():
+            # Alta proteína, moderado carb, baixo fat
+            protein_pct = 0.30
+            carb_pct = 0.40
+            fat_pct = 0.30
+        
+        elif 'ganhar' in objetivo.lower() and 'massa' in objetivo.lower():
+            # Alta proteína, alto carb, moderado fat
+            protein_pct = 0.25
+            carb_pct = 0.50
+            fat_pct = 0.25
+        
+        else:  # Manutenção/saúde geral
+            # Balanceado
+            protein_pct = 0.25
+            carb_pct = 0.45
+            fat_pct = 0.30
+        
+        # Calcular gramas (1g proteína = 4kcal, 1g carb = 4kcal, 1g fat = 9kcal)
+        protein_g = (calorias * protein_pct) / 4
+        carb_g = (calorias * carb_pct) / 4
+        fat_g = (calorias * fat_pct) / 9
+        
+        return {
+            'proteinas': {
+                'gramas': protein_g,
+                'percentual': protein_pct * 100,
+                'calorias': protein_g * 4
+            },
+            'carboidratos': {
+                'gramas': carb_g,
+                'percentual': carb_pct * 100,
+                'calorias': carb_g * 4
+            },
+            'gorduras': {
+                'gramas': fat_g,
+                'percentual': fat_pct * 100,
+                'calorias': fat_g * 9
+            }
+        }
+    
+    def get_health_metrics(
+        self,
+        peso: float,
+        altura: float,
+        idade: int,
+        genero: str,
+        nivel_atividade: str,
+        objetivo: str
+    ) -> Dict:
+        """
+        Calcula todas as métricas de saúde de uma vez
+        
+        Args:
+            peso: Peso em kg
+            altura: Altura em cm
+            idade: Idade em anos
+            genero: Gênero
+            nivel_atividade: Nível de atividade
+            objetivo: Objetivo
+        
+        Returns:
+            Dicionário completo com todas as métricas
+        """
+        try:
+            # IMC
+            imc = self.calculate_imc(peso, altura)
+            imc_category, imc_description = self.classify_imc(imc)
+            
+            # TMB e GET
+            tmb = self.calculate_tmb(peso, altura, idade, genero)
+            get = self.calculate_get(peso, altura, idade, genero, nivel_atividade)
+            
+            # Meta calórica
+            caloric_target = self.calculate_caloric_target(
+                peso, altura, idade, genero, nivel_atividade, objetivo
+            )
+            
+            # Macros
+            macros = self.calculate_macros(caloric_target['target'], objetivo)
+            
+            return {
+                'imc': {
+                    'valor': imc,
+                    'categoria': imc_category,
+                    'descricao': imc_description
+                },
+                'tmb': tmb,
+                'get': get,
+                'calorias': caloric_target,
+                'macros': macros
+            }
+        
+        except Exception as e:
+            logger.error(f"Erro ao calcular métricas: {e}")
+            return {}
+
+# ============================================================================
+# FUNÇÕES AUXILIARES
+# ============================================================================
+
+def calculate_water_intake(peso: float) -> float:
+    """
+    Calcula ingestão diária recomendada de água
+    
+    Args:
+        peso: Peso em kg
+    
+    Returns:
+        Litros de água recomendados por dia
+    
+    Regra: 35ml por kg de peso corporal
+    """
+    return (peso * 35) / 1000
+
+def calculate_ideal_weight_range(altura: float, genero: str) -> Tuple[float, float]:
+    """
+    Calcula faixa de peso ideal baseada no IMC saudável (18.5-24.9)
+    
+    Args:
+        altura: Altura em cm
+        genero: Gênero (não usado atualmente, mas disponível para ajustes)
+    
+    Returns:
+        Tupla (peso_minimo, peso_maximo) em kg
+    """
+    altura_m = altura / 100
+    
+    peso_min = 18.5 * (altura_m ** 2)
+    peso_max = 24.9 * (altura_m ** 2)
+    
+    return (peso_min, peso_max)
+
+# ============================================================================
+# TESTE STANDALONE
+# ============================================================================
+
+if __name__ == "__main__":
+    """Teste da HealthCalculator"""
+    print("=" * 80)
+    print("🧪 TESTE DA HEALTH CALCULATOR")
+    print("=" * 80)
+    
+    # Criar calculadora
+    calc = HealthCalculator()
+    
+    # Dados de teste
+    peso = 135
+    altura = 193
+    idade = 32
+    genero = "Masculino"
+    nivel_atividade = "Sedentário (pouco ou nenhum exercício)"
+    objetivo = "Perder peso de forma saudável"
+    
+    print(f"\n📊 Dados do usuário:")
+    print(f"   Peso: {peso} kg")
+    print(f"   Altura: {altura} cm")
+    print(f"   Idade: {idade} anos")
+    print(f"   Gênero: {genero}")
+    print(f"   Atividade: {nivel_atividade}")
+    print(f"   Objetivo: {objetivo}")
+    
+    # Calcular métricas
+    print("\n🔢 Calculando métricas...")
+    metrics = calc.get_health_metrics(peso, altura, idade, genero, nivel_atividade, objetivo)
+    
+    # Exibir resultados
+    print("\n📈 Resultados:")
+    print(f"\n   IMC: {metrics['imc']['valor']:.1f} - {metrics['imc']['descricao']}")
+    print(f"   TMB: {metrics['tmb']:.0f} kcal/dia")
+    print(f"   GET: {metrics['get']:.0f} kcal/dia")
+    print(f"   Meta Calórica: {metrics['calorias']['target']:.0f} kcal/dia")
+    print(f"   Taxa de perda: {metrics['calorias']['rate']}")
+    
+    print("\n   Macronutrientes:")
+    for macro, values in metrics['macros'].items():
+        print(f"      {macro.capitalize()}: {values['gramas']:.0f}g ({values['percentual']:.0f}%)")
+    
+    # Água recomendada
+    agua = calculate_water_intake(peso)
+    print(f"\n   Água recomendada: {agua:.1f} litros/dia")
+    
+    # Faixa de peso ideal
+    peso_min, peso_max = calculate_ideal_weight_range(altura, genero)
+    print(f"\n   Faixa de peso ideal: {peso_min:.1f} - {peso_max:.1f} kg")
+    
+    print("\n✅ Teste concluído!")
