@@ -33,10 +33,10 @@ REQUEST_TIMEOUT = 30
 # ============================================================================
 # CONFIGURAÇÕES DE PROCESSAMENTO DE DOCUMENTOS
 # ============================================================================
-CHUNK_SIZE = 800  # 🔥 REDUZIDO: Chunks menores = citações mais precisas
-CHUNK_OVERLAP = 150
-TOP_K_RESULTS = 5  # 🔥 AUMENTADO: Mais contexto para grounding
-SIMILARITY_THRESHOLD = 0.35  # 🔥 AUMENTADO: Apenas docs muito relevantes
+CHUNK_SIZE = 1000  # 🔥 REDUZIDO: Chunks menores = citações mais precisas
+CHUNK_OVERLAP = 200
+TOP_K_RESULTS = 8  # 🔥 AUMENTADO: Mais contexto para grounding
+SIMILARITY_THRESHOLD = 0.22  # 🔥 AUMENTADO: Apenas docs muito relevantes
 
 # ============================================================================
 # 🆕 CONFIGURAÇÕES DE GROUNDING E EVIDÊNCIA
@@ -50,10 +50,10 @@ EVIDENCE_LEVELS = {
 }
 
 # Threshold mínimo de evidência para resposta
-MIN_EVIDENCE_SCORE = 0.6  # Apenas níveis A, B ou C alto
+MIN_EVIDENCE_SCORE = 0.4  # Apenas níveis A, B ou C alto
 
 # Threshold para abstenção controlada
-ABSTENTION_THRESHOLD = 0.45  # Abaixo disso = "não tenho informação suficiente"
+ABSTENTION_THRESHOLD = 0.30  # Abaixo disso = "não tenho informação suficiente"
 
 # ============================================================================
 # 🆕 CONFIGURAÇÕES DE VALIDAÇÃO PÓS-GERAÇÃO

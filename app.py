@@ -479,7 +479,7 @@ def render_chat_interface():
     
     # Mostrar histórico
     for message in st.session_state.chat_history:
-        with st.chat_message(message["role"], avatar="🧑💻" if message["role"] == "user" else "🤖"):
+        with st.chat_message(message["role"]):  # 🔥 SEM AVATAR
             st.write(message["content"])
             
             # 🆕 Fontes científicas
@@ -518,11 +518,11 @@ def render_chat_interface():
         # Adicionar pergunta
         st.session_state.chat_history.append({"role": "user", "content": user_input})
         
-        with st.chat_message("user", avatar="🧑💻"):
+        with st.chat_message("user"):  # 🔥 SEM AVATAR
             st.write(user_input)
         
         # Gerar resposta
-        with st.chat_message("assistant", avatar="🤖"):
+        with st.chat_message("assistant"):  # 🔥 SEM AVATAR
             status_placeholder = st.empty()
             
             try:
