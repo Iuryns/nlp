@@ -593,6 +593,6 @@ Este projeto está sob a licença MIT. Veja o arquivo [LICENSE](LICENSE) para ma
 
 **NutriAI v4.0** - Educação Nutricional Baseada em Evidências 🥗
 
-Made with ❤️ and 🤖 for TCC
+Made with ❤️ and 🤖 for TCC...
 
 </div>
