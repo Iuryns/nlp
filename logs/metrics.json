@@ -1,24 +1,26 @@
 {
-  "total_interactions": 6,
-  "total_queries": 6,
-  "total_responses": 6,
+  "total_interactions": 29,
+  "total_queries": 29,
+  "total_responses": 29,
   "query_types": {
-    "which": 1,
-    "statement": 2,
-    "how_to": 1,
-    "question": 1,
+    "which": 3,
+    "statement": 5,
+    "how_to": 15,
+    "question": 5,
     "definition": 1
   },
   "response_qualities": {
-    "poor": 6
+    "poor": 6,
+    "good": 23
   },
   "search_types": {
-    "abstention": 6
+    "abstention": 6,
+    "grounded": 23
   },
-  "avg_confidence": 0.1670369861477329,
-  "avg_query_length": 38.5,
-  "avg_response_length": 750.0,
-  "sources_used": 0,
-  "errors_count": 0,
-  "last_updated": "2025-12-12T00:50:54.576665"
+  "avg_confidence": 0.4327673925991174,
+  "avg_query_length": 44.172413793103445,
+  "avg_response_length": 1361.655172413793,
+  "sources_used": 23,
+  "errors_count": 1,
+  "last_updated": "2025-12-12T01:44:17.663710"
 }

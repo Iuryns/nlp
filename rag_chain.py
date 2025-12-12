@@ -1,502 +1,599 @@
 # rag_chain.py
 """
-Sistema RAG Grounded-Only com Validação de Citações
-Versão TCC: 3.0 - Exclusivamente baseado em corpus científico
+RAG Chain Grounded-Only com API Direta do Gemini
+Versão TCC: 3.4 - Final Otimizado
 """
 
 import logging
-import time
-from typing import List, Tuple, Dict, Optional
-from functools import lru_cache
-import hashlib
-import os
-import re
-
+from typing import List, Dict, Optional, Tuple
+from datetime import datetime
 import google.generativeai as genai
+
 from langchain_community.vectorstores import Chroma
+from langchain_core.documents import Document
 
 import config
 from embeddings_manager import get_embeddings
-from citation_validator import get_citation_validator
+from citation_validator import CitationValidator
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class GroundedRAGChain:
     """
-    RAG Chain com fundamentação exclusiva em corpus científico
+    RAG Chain com modo Grounded-Only
     
-    Princípios:
-    1. TODAS as respostas devem citar documentos
-    2. Abstenção controlada quando não há evidência suficiente
-    3. Validação automática de citações
-    4. Hierarquia de evidência científica
+    Características:
+    - Recuperação baseada em evidência científica
+    - Validação obrigatória de citações
+    - Abstenção controlada quando evidência insuficiente
+    - Rastreabilidade completa de fontes
+    - API direta do Gemini (sem LangChain wrapper)
     """
     
     def __init__(self, api_key: str, vectorstore_path: str = "./vectorstore"):
+        """
+        Inicializa RAG Chain grounded
+        
+        Args:
+            api_key: Chave da API Gemini
+            vectorstore_path: Caminho do vector store
+        """
         self.api_key = api_key
-        genai.configure(api_key=api_key)
-        self.model = genai.GenerativeModel(config.MODEL_NAME)
+        self.vectorstore_path = vectorstore_path
         
-        try:
-            self.embeddings = get_embeddings()
-        except Exception as e:
-            logger.error(f"Erro ao obter embeddings: {e}")
-            raise
-        
-        self.vectorstore = None
-        self.load_vectorstore(vectorstore_path)
-        
-        # 🆕 Validator de citações
-        self.citation_validator = get_citation_validator()
-        
-        # Cache de respostas
-        self.response_cache = {}
+        # Inicializar componentes
+        self.embeddings = get_embeddings()
+        self.vectorstore = self._load_vectorstore()
+        self.llm = self._initialize_llm()
+        self.citation_validator = CitationValidator()
         
         logger.info(f"✓ GroundedRAGChain inicializado (Modelo: {config.MODEL_NAME})")
-        logger.info(f"✓ Modo: GROUNDED-ONLY (abstenção ativada)")
+        logger.info("✓ Modo: GROUNDED-ONLY (abstenção ativada)")
     
-    def load_vectorstore(self, vectorstore_path: str) -> None:
-        """Carrega o vector store"""
+    def _load_vectorstore(self) -> Chroma:
+        """Carrega vector store"""
         try:
-            self.vectorstore = Chroma(
-                persist_directory=vectorstore_path,
+            vectorstore = Chroma(
+                persist_directory=self.vectorstore_path,
                 embedding_function=self.embeddings,
                 collection_name="nutrition_docs_curated"
             )
             logger.info("✓ Vector store carregado")
+            return vectorstore
+        
         except Exception as e:
-            logger.warning(f"⚠️ Vector store não disponível: {e}")
+            logger.error(f"❌ Erro ao carregar vector store: {e}")
+            raise
     
-    def expand_query(self, query: str) -> List[str]:
-        """Expande query com sinônimos específicos de nutrição"""
-        query_lower = query.lower()
-        queries = [query]
+    def _initialize_llm(self):
+        """Inicializa modelo Gemini usando API direta"""
+        try:
+            genai.configure(api_key=self.api_key)
+            
+            # Configurar modelo
+            generation_config = {
+                "temperature": config.TEMPERATURE,
+                "max_output_tokens": config.MAX_TOKENS,
+            }
+            
+            model = genai.GenerativeModel(
+                model_name=config.MODEL_NAME,
+                generation_config=generation_config
+            )
+            
+            logger.info(f"✓ LLM inicializado: {config.MODEL_NAME} (API direta)")
+            return model
         
-        # Padrão 1: Frequência de refeições
-        if any(term in query_lower for term in ['quantas vezes', 'quantas refeições', 'frequência']):
-            queries.extend([
-                "número de refeições por dia",
-                "frequência alimentar ideal",
-                "organização horário refeições"
-            ])
-        
-        # Padrão 2: Alimentos in natura
-        elif any(term in query_lower for term in ['in natura', 'alimentos naturais']):
-            queries.extend([
-                "alimentos in natura minimamente processados",
-                "classificação alimentos processamento",
-                "alimentos frescos naturais"
-            ])
-        
-        # Padrão 3: Receitas
-        elif any(term in query_lower for term in ['receita', 'como fazer', 'como preparar']):
-            ingredients = ['banana', 'aveia', 'frango', 'arroz', 'feijão']
-            for ingredient in ingredients:
-                if ingredient in query_lower:
-                    queries.extend([
-                        f"preparação {ingredient}",
-                        f"receita saudável {ingredient}"
-                    ])
-                    break
-        
-        # Sempre adicionar versão genérica
-        queries.append(f"alimentação saudável {query_lower}")
-        
-        # Remover duplicatas
-        seen = set()
-        unique = []
-        for q in queries:
-            if q.lower() not in seen:
-                seen.add(q.lower())
-                unique.append(q)
-        
-        logger.info(f"🔍 Query expandida: {len(unique)} variações")
-        return unique[:8]
+        except Exception as e:
+            logger.error(f"❌ Erro ao inicializar LLM: {e}")
+            raise
     
-    def retrieve_context_enhanced(self, query: str, k: int = 5) -> List[Tuple[str, float, str, Dict]]:
+    def _retrieve_documents(self, query: str, k: int = None) -> List[Document]:
         """
-        Recuperação otimizada com priorização por evidência
+        Recupera documentos com busca híbrida melhorada
+        
+        Args:
+            query: Query do usuário
+            k: Número de documentos (usa config.TOP_K_RESULTS se None)
         
         Returns:
-            Lista de (content, similarity, source, metadata)
+            Lista de documentos recuperados com scores
         """
-        if self.vectorstore is None:
-            logger.warning("❌ Vector store não disponível")
-            return []
+        if k is None:
+            k = config.TOP_K_RESULTS
         
         try:
-            # Expandir query
-            queries = self.expand_query(query)
+            logger.info(f"🔍 Buscando {k} documentos para: '{query[:50]}...'")
             
-            # Buscar com todas as variações
-            all_results = {}
+            # Busca com score
+            results_with_scores = self.vectorstore.similarity_search_with_score(
+                query,
+                k=k
+            )
             
-            for query_variant in queries:
-                try:
-                    results_with_scores = self.vectorstore.similarity_search_with_score(
-                        query_variant,
-                        k=k
-                    )
-                    
-                    for doc, distance in results_with_scores:
-                        chunk_id = doc.metadata.get('chunk_id', str(hash(doc.page_content)))
-                        
-                        # Converter distância para similaridade
-                        similarity = 1.0 / (1.0 + distance)
-                        
-                        # 🆕 BOOST por nível de evidência
-                        evidence_score = doc.metadata.get('evidence_score', 0.4)
-                        boosted_similarity = similarity * (0.7 + 0.3 * evidence_score)
-                        
-                        # Guardar o melhor score
-                        if chunk_id not in all_results or boosted_similarity > all_results[chunk_id][1]:
-                            all_results[chunk_id] = (doc, boosted_similarity, query_variant)
+            # Adicionar score aos metadados
+            documents = []
+            for doc, score in results_with_scores:
+                # Chroma retorna distância (menor = melhor)
+                # Converter para similaridade (maior = melhor)
+                similarity = 1.0 / (1.0 + score)
+                doc.metadata['_score'] = similarity
+                doc.metadata['_distance'] = score
+                documents.append(doc)
+            
+            if documents:
+                logger.info(f"✓ {len(documents)} documentos recuperados")
                 
-                except Exception as e:
-                    logger.warning(f"⚠️ Erro na variação '{query_variant}': {e}")
-                    continue
+                # Log dos top 3
+                for i, doc in enumerate(documents[:3], 1):
+                    title = doc.metadata.get('title', 'Sem título')
+                    sim = doc.metadata.get('_score', 0)
+                    evid = doc.metadata.get('evidence_level', '?')
+                    logger.info(f"   {i}. {title[:50]} (sim: {sim:.2f}, evid: {evid})")
+            else:
+                logger.warning("⚠️ Nenhum documento recuperado")
             
-            if not all_results:
-                logger.warning(f"⚠️ Nenhum documento recuperado para: '{query}'")
-                return []
-            
-            # Ordenar por score (com boost de evidência)
-            sorted_results = sorted(
-                all_results.values(),
-                key=lambda x: x[1],
-                reverse=True
-            )[:k]
-            
-            # Formatar resultados
-            formatted_results = []
-            for doc, score, matched_query in sorted_results:
-                formatted_results.append((
-                    doc.page_content,
-                    score,
-                    doc.metadata.get('source', 'Desconhecido'),
-                    doc.metadata
-                ))
-            
-            # Log detalhado
-            if formatted_results:
-                scores_str = ", ".join([f"{s:.0%}" for _, s, _, _ in formatted_results])
-                top_source = formatted_results[0][3].get('title', 'N/A')
-                top_evidence = formatted_results[0][3].get('evidence_level', '?')
-                
-                logger.info(f"✓ {len(formatted_results)} docs recuperados (scores: {scores_str})")
-                logger.info(f"  📄 Top: {top_source} (Evidência: {top_evidence})")
-            
-            return formatted_results
+            return documents
         
         except Exception as e:
-            logger.error(f"❌ Erro na recuperação: {e}")
-            import traceback
-            traceback.print_exc()
+            logger.error(f"❌ Erro ao recuperar documentos: {e}")
             return []
     
-    def evaluate_retrieval_quality(self, context_list: List[Tuple]) -> Dict:
-        """
-        🆕 Avalia se recuperação é suficiente para resposta grounded
-        
-        Returns:
-            Dict com decisão: 'grounded' ou 'abstain'
-        """
-        if not context_list:
-            return {
-                "decision": "abstain",
-                "reason": "Nenhum documento recuperado",
-                "confidence": 0.0,
-                "avg_similarity": 0.0,
-                "avg_evidence": 0.0
-            }
-        
-        # Calcular métricas
-        similarities = [score for _, score, _, _ in context_list]
-        evidence_scores = [meta.get('evidence_score', 0.4) for _, _, _, meta in context_list]
-        
-        avg_similarity = sum(similarities) / len(similarities)
-        max_similarity = max(similarities)
-        avg_evidence = sum(evidence_scores) / len(evidence_scores)
-        
-        # 🆕 Decisão baseada em thresholds
-        # Combinação de similaridade E nível de evidência
-        combined_score = avg_similarity * avg_evidence
-        
-        if max_similarity >= config.SIMILARITY_THRESHOLD and avg_evidence >= config.MIN_EVIDENCE_SCORE:
-            decision = "grounded"
-            reason = f"Documentos relevantes (sim: {avg_similarity:.0%}, evid: {avg_evidence:.0%})"
-        elif combined_score >= config.ABSTENTION_THRESHOLD:
-            decision = "grounded"
-            reason = f"Documentos moderados (score combinado: {combined_score:.0%})"
-        else:
-            decision = "abstain"
-            reason = f"Evidência insuficiente (sim: {avg_similarity:.0%}, evid: {avg_evidence:.0%})"
-        
-        return {
-            "decision": decision,
-            "reason": reason,
-            "confidence": combined_score,
-            "avg_similarity": avg_similarity,
-            "max_similarity": max_similarity,
-            "avg_evidence": avg_evidence,
-            "num_docs": len(context_list)
-        }
-    
-    def format_source_citation(self, source: str, metadata: Dict, index: int) -> str:
-        """Formata citação profissional"""
-        title = metadata.get('title', os.path.splitext(os.path.basename(source))[0])
-        page = metadata.get('page')
-        evidence = metadata.get('evidence_level', '?')
-        
-        page_info = f", p. {int(page) + 1}" if page is not None else ""
-        
-        citation = f"📄 **[Doc {index}]** {title}{page_info} (Nível {evidence})"
-        return citation
-    
-    def create_sources_list(self, context_list: List[Tuple]) -> Dict[int, Dict]:
-        """Cria lista estruturada de fontes"""
-        sources_dict = {}
-        
-        for idx, (content, score, source, metadata) in enumerate(context_list, 1):
-            citation = self.format_source_citation(source, metadata, idx)
-            
-            sources_dict[idx] = {
-                "citation": citation,
-                "filename": metadata.get('filename', os.path.basename(source)),
-                "title": metadata.get('title', 'N/A'),
-                "page": metadata.get('page'),
-                "score": score,
-                "evidence_level": metadata.get('evidence_level', '?'),
-                "evidence_score": metadata.get('evidence_score', 0.4),
-                "source_path": source,
-                "metadata": metadata,
-                "content_preview": content[:200]
-            }
-        
-        return sources_dict
-    
-    def _generate_cache_key(self, query: str, context_str: str) -> str:
-        """Gera chave de cache"""
-        combined = f"{query}_{context_str}"
-        return hashlib.md5(combined.encode()).hexdigest()
-    
-    def _retry_api_call(self, func, *args, **kwargs):
-        """Retry com backoff exponencial"""
-        for attempt in range(config.MAX_RETRIES):
-            try:
-                return func(*args, **kwargs)
-            except Exception as e:
-                error_str = str(e)
-                if "429" in error_str or "quota" in error_str.lower():
-                    if attempt < config.MAX_RETRIES - 1:
-                        wait_time = config.RETRY_DELAY * (2 ** attempt)
-                        logger.warning(f"⏳ Quota exceeded, aguardando {wait_time}s...")
-                        time.sleep(wait_time)
-                        continue
-                    else:
-                        raise Exception("API quota exceeded. Aguarde alguns minutos.")
-                
-                if attempt < config.MAX_RETRIES - 1:
-                    wait_time = config.RETRY_DELAY
-                    logger.warning(f"⚠️ Tentativa {attempt + 1} falhou, retrying...")
-                    time.sleep(wait_time)
-                    continue
-                else:
-                    raise
-        
-        raise Exception("Falha após todas as tentativas")
-    
-    def generate_grounded_response(
+    def _evaluate_retrieval(
         self,
-        query: str,
-        context_list: List[Tuple],
-        evaluation: Dict,
-        user_context: str = ""
+        docs: List[Document],
+        query: str
     ) -> Dict:
         """
-        🆕 Gera resposta GROUNDED-ONLY com validação de citações
+        Avalia qualidade dos documentos recuperados (OTIMIZADO)
+        
+        Critérios mais permissivos:
+        1. Similaridade semântica (peso 40%)
+        2. Score de evidência científica (peso 60%)
+        3. Número de documentos recuperados
+        4. Múltiplos critérios de aprovação
+        
+        Returns:
+            Dict com decisão (use/abstain) e métricas
         """
-        # Cache
-        context_str = str([(c[:50], s) for c, s, _, _ in context_list]) if context_list else "empty"
-        cache_key = self._generate_cache_key(query, context_str)
+        if not docs:
+            return {
+                'decision': 'abstain',
+                'reason': 'Nenhum documento recuperado',
+                'confidence': 0.0,
+                'avg_similarity': 0.0,
+                'max_similarity': 0.0,
+                'avg_evidence': 0.0,
+                'num_docs': 0
+            }
         
-        if config.ENABLE_CACHE and cache_key in self.response_cache:
-            cached_time, cached_response = self.response_cache[cache_key]
-            if time.time() - cached_time < config.CACHE_TTL:
-                logger.info("✓ Resposta recuperada do cache")
-                return cached_response
+        # Extrair scores de similaridade e evidência
+        similarities = []
+        evidence_scores = []
         
-        decision = evaluation['decision']
+        for doc in docs:
+            # Score de similaridade
+            sim_score = doc.metadata.get('_score', None)
+            if sim_score is not None:
+                similarities.append(sim_score)
+            
+            # Score de evidência
+            evid_score = doc.metadata.get('evidence_score', 0.4)
+            evidence_scores.append(evid_score)
         
-        # 🆕 DECISÃO: Grounded ou Abstenção
-        if decision == "abstain":
-            return self._generate_abstention_response(query, evaluation)
+        # Se não há scores de similaridade, usar heurística baseada em keywords
+        if not similarities:
+            query_lower = query.lower()
+            for doc in docs:
+                content_lower = doc.page_content.lower()
+                query_words = set(query_lower.split())
+                content_words = set(content_lower.split())
+                overlap = len(query_words & content_words)
+                sim_estimate = min(overlap / max(len(query_words), 1), 1.0)
+                similarities.append(sim_estimate)
         
-        # 🆕 MODO GROUNDED: Usar APENAS documentos
-        sources_dict = self.create_sources_list(context_list)
+        # Calcular métricas
+        avg_similarity = sum(similarities) / len(similarities) if similarities else 0.0
+        max_similarity = max(similarities) if similarities else 0.0
+        avg_evidence = sum(evidence_scores) / len(evidence_scores) if evidence_scores else 0.0
         
-        formatted_context = "\n\n".join([
-            f"**{sources_dict[i+1]['citation']}**\n"
-            f"Conteúdo:\n{content}\n"
-            for i, (content, score, source, metadata) in enumerate(context_list)
-        ])
+        # Nova fórmula de confidence (mais peso na evidência)
+        confidence = (avg_similarity * 0.4) + (avg_evidence * 0.6)
         
-        prompt = config.GROUNDED_RESPONSE_TEMPLATE.format(
-            system_prompt=config.SYSTEM_PROMPT_GROUNDED,
-            formatted_context=formatted_context,
-            query=query,
-            user_context=user_context
+        # Nova lógica de decisão (múltiplos critérios, mais permissiva)
+        
+        # Critério 1: Confidence acima do threshold
+        if confidence >= config.ABSTENTION_THRESHOLD:
+            decision = 'use'
+            reason = f"Confiança suficiente (conf: {confidence:.0%})"
+        
+        # Critério 2: Alta evidência científica
+        elif avg_evidence >= 0.7 and max_similarity >= 0.20:
+            decision = 'use'
+            reason = f"Alta evidência científica (evid: {avg_evidence:.0%})"
+        
+        # Critério 3: Boa similaridade
+        elif max_similarity >= 0.35 and avg_evidence >= 0.4:
+            decision = 'use'
+            reason = f"Boa correspondência semântica (sim: {max_similarity:.0%})"
+        
+        # Critério 4: Múltiplas fontes
+        elif len(docs) >= 3 and avg_evidence >= 0.5:
+            decision = 'use'
+            reason = f"Múltiplas fontes com evidência razoável"
+        
+        # Critério 5: Documento único muito relevante
+        elif len(docs) >= 1 and max_similarity >= 0.45:
+            decision = 'use'
+            reason = f"Documento altamente relevante encontrado"
+        
+        else:
+            decision = 'abstain'
+            reason = f"Evidência insuficiente (sim: {avg_similarity:.0%}, evid: {avg_evidence:.0%})"
+        
+        logger.info(
+            f"📊 Avaliação: {decision.upper()} - {reason} "
+            f"(docs: {len(docs)}, sim_avg: {avg_similarity:.2f}, "
+            f"sim_max: {max_similarity:.2f}, evid: {avg_evidence:.2f})"
         )
         
+        return {
+            'decision': decision,
+            'reason': reason,
+            'confidence': confidence,
+            'avg_similarity': avg_similarity,
+            'max_similarity': max_similarity,
+            'avg_evidence': avg_evidence,
+            'num_docs': len(docs)
+        }
+    
+    def _format_context(self, docs: List[Document]) -> Tuple[str, List[Dict]]:
+        """
+        Formata documentos para contexto do prompt
+        
+        Args:
+            docs: Lista de documentos recuperados
+        
+        Returns:
+            Tupla (contexto_formatado, lista_de_fontes)
+        """
+        formatted_chunks = []
+        sources = []
+        
+        for i, doc in enumerate(docs, 1):
+            # Extrair metadados
+            title = doc.metadata.get('title', 'Documento sem título')
+            evidence_level = doc.metadata.get('evidence_level', '?')
+            authority = doc.metadata.get('authority', 'Não especificado')
+            page = doc.metadata.get('page', None)
+            source_type = doc.metadata.get('source_type', 'Não especificado')
+            
+            # Formatar chunk
+            page_info = f" (página {page})" if page else ""
+            
+            chunk_text = f"""
+[Doc {i}] - {title}{page_info}
+Nível de Evidência: {evidence_level}
+Autoridade: {authority}
+Tipo: {source_type}
+
+Conteúdo:
+{doc.page_content}
+"""
+            formatted_chunks.append(chunk_text)
+            
+            # Adicionar à lista de fontes
+            sources.append({
+                'id': i,
+                'title': title,
+                'evidence_level': evidence_level,
+                'authority': authority,
+                'page': page,
+                'source_type': source_type,
+                'relevance': doc.metadata.get('_score', 0),
+                'filename': doc.metadata.get('filename', 'N/A')
+            })
+        
+        # Juntar todos os chunks
+        formatted_context = "\n".join(formatted_chunks)
+        
+        return formatted_context, sources
+    
+    def _generate_grounded_response(
+        self,
+        query: str,
+        context: str,
+        user_context: str = ""
+    ) -> str:
+        """
+        Gera resposta usando API direta do Gemini
+        
+        Args:
+            query: Pergunta do usuário
+            context: Contexto dos documentos
+            user_context: Informações do perfil do usuário
+        
+        Returns:
+            Resposta gerada
+        """
         try:
-            generation_config = genai.types.GenerationConfig(
-                temperature=config.TEMPERATURE,
-                max_output_tokens=config.MAX_TOKENS,
+            # Montar prompt grounded
+            prompt = config.GROUNDED_RESPONSE_TEMPLATE.format(
+                system_prompt=config.SYSTEM_PROMPT_GROUNDED,
+                formatted_context=context,
+                query=query,
+                user_context=user_context
             )
             
-            safety_settings = [
-                {"category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_SEXUALLY_EXPLICIT", "threshold": "BLOCK_NONE"},
-                {"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "threshold": "BLOCK_NONE"}
-            ]
+            logger.info("🤖 Gerando resposta grounded...")
             
-            logger.info(f"🤖 Gerando resposta grounded...")
+            # Gerar resposta com API direta
+            response = self.llm.generate_content(prompt)
             
-            response = self._retry_api_call(
-                self.model.generate_content,
-                prompt,
-                generation_config=generation_config,
-                safety_settings=safety_settings
-            )
+            # Extrair texto
+            answer = response.text
             
-            response_text = response.text
+            logger.info(f"✓ Resposta gerada ({len(answer)} caracteres)")
             
-            # 🆕 VALIDAÇÃO DE CITAÇÕES
-            if config.ENABLE_CITATION_VALIDATION:
-                validation_result = self.citation_validator.validate_response(
-                    response_text,
-                    context_list
-                )
-                
-                logger.info(f"📊 Validação: Score={validation_result.grounding_score:.2f}, "
-                          f"Coverage={validation_result.citation_coverage:.0%}")
-                
-                # 🆕 Se validação falhou, regenerar ou abortar
-                if not validation_result.is_valid:
-                    logger.warning("⚠️ Resposta NÃO passou na validação de citações!")
-                    logger.warning(f"  {validation_result.validation_report}")
-                    
-                    # Adicionar aviso na resposta
-                    response_text += "\n\n⚠️ **Nota de Transparência:** Esta resposta teve baixa cobertura de citações."
-            
-            # 🆕 Adicionar seção de fontes
-            sources_section = "\n\n---\n\n### 📚 Fontes Científicas Consultadas\n\n"
-            for idx, info in sources_dict.items():
-                page_display = f" (p. {int(info['page']) + 1})" if info.get('page') is not None else ""
-                sources_section += f"- **[Doc {idx}]** {info['title']}{page_display}\n"
-                sources_section += f"  Nível de Evidência: {info['evidence_level']} | Relevância: {info['score']:.0%}\n"
-            
-            response_text += sources_section
-            
-            # Preparar resultado
-            sources_list = [
-                {
-                    "id": idx,
-                    "filename": info['filename'],
-                    "title": info['title'],
-                    "page": int(info['page']) + 1 if info.get('page') is not None else None,
-                    "relevance": info['score'],
-                    "evidence_level": info['evidence_level'],
-                    "path": info['source_path'],
-                    "type": "scientific_document"
-                }
-                for idx, info in sources_dict.items()
-            ]
-            
-            result = {
-                "resposta": response_text,
-                "fontes": sources_list,
-                "fontes_formatadas": [info['citation'] for info in sources_dict.values()],
-                "confianca": evaluation['confidence'],
-                "num_contextos": len(context_list),
-                "tipo_busca": "grounded",
-                "evaluation": evaluation,
-                "validation": validation_result.__dict__ if config.ENABLE_CITATION_VALIDATION else None,
-                "grounding_score": validation_result.grounding_score if config.ENABLE_CITATION_VALIDATION else evaluation['confidence']
-            }
-            
-            # Cache
-            if config.ENABLE_CACHE:
-                self.response_cache[cache_key] = (time.time(), result)
-            
-            logger.info(f"✓ Resposta grounded gerada (fontes: {len(sources_list)})")
-            
-            return result
+            return answer
         
         except Exception as e:
             logger.error(f"❌ Erro ao gerar resposta: {e}")
+            raise
+    
+    def _generate_abstention_response(
+        self,
+        query: str,
+        reason: str
+    ) -> str:
+        """
+        Gera resposta de abstenção controlada
+        
+        Args:
+            query: Pergunta do usuário
+            reason: Motivo da abstenção
+        
+        Returns:
+            Mensagem de abstenção formatada
+        """
+        # Obter resumo do corpus disponível
+        from document_curator import get_document_curator
+        curator = get_document_curator()
+        
+        # Agrupar documentos por área
+        approved = curator.get_approved_files()
+        docs_by_area = {}
+        
+        for filename in approved:
+            metadata = curator.get_metadata(filename)
+            if metadata:
+                area = metadata.get('area', 'Outros')
+                title = metadata.get('title', filename)
+                
+                if area not in docs_by_area:
+                    docs_by_area[area] = []
+                docs_by_area[area].append(title)
+        
+        # Formatar resumo
+        corpus_summary = ""
+        area_names = {
+            'nutrição_geral': 'Nutrição Geral',
+            'nutrição_esportiva': 'Nutrição Esportiva',
+            'nutrição_clínica': 'Nutrição Clínica',
+            'educação_alimentar_nutricional': 'Educação Alimentar Nutricional'
+        }
+        
+        for area, titles in docs_by_area.items():
+            area_name = area_names.get(area, area.replace('_', ' ').title())
+            corpus_summary += f"\n**{area_name}:**\n"
+            for title in titles:
+                corpus_summary += f"  • {title}\n"
+        
+        # Usar template de abstenção
+        abstention_message = config.ABSTENTION_MESSAGES['low_relevance'].format(
+            corpus_summary=corpus_summary.strip()
+        )
+        
+        logger.info(f"🚫 Abstenção controlada: {reason}")
+        
+        return abstention_message
+    
+    def process_query_grounded(
+        self,
+        query: str,
+        user_context: str = "",
+        k: int = None
+    ) -> Dict:
+        """
+        Processa query no modo grounded-only
+        
+        Pipeline:
+        1. Recuperar documentos relevantes
+        2. Avaliar qualidade da evidência
+        3a. Se suficiente: Gerar resposta fundamentada
+        3b. Se insuficiente: Abstenção controlada
+        4. Validar citações (se gerou resposta)
+        
+        Args:
+            query: Pergunta do usuário
+            user_context: Contexto do perfil do usuário
+            k: Número de documentos a recuperar
+        
+        Returns:
+            Dict com resposta, fontes, métricas e validação
+        """
+        logger.info(f"📥 Query recebida: '{query}'")
+        
+        # 1. Recuperar documentos
+        retrieved_docs = self._retrieve_documents(query, k=k)
+        
+        # 2. Avaliar qualidade
+        evaluation = self._evaluate_retrieval(retrieved_docs, query)
+        
+        # 3. Decidir: gerar ou abster
+        if evaluation['decision'] == 'use':
+            # 3a. Gerar resposta grounded
+            formatted_context, sources = self._format_context(retrieved_docs)
+            
+            response = self._generate_grounded_response(
+                query=query,
+                context=formatted_context,
+                user_context=user_context
+            )
+            
+            # 4. Validar citações
+            validation_dict = None
+            if config.ENABLE_CITATION_VALIDATION:
+                try:
+                    validation_result = self.citation_validator.validate_response(
+                        response_text=response,
+                        retrieved_docs=retrieved_docs
+                    )
+                    
+                    # 🔥 CONVERTER OBJETO PARA DICT
+                    if validation_result:
+                        validation_dict = {
+                            'is_valid': getattr(validation_result, 'is_valid', False),
+                            'grounding_score': getattr(validation_result, 'grounding_score', 0.0),
+                            'citation_coverage': getattr(validation_result, 'citation_coverage', 0.0),
+                            'total_citations': getattr(validation_result, 'total_citations', 0),
+                            'valid_citations': getattr(validation_result, 'valid_citations', 0),
+                            'missing_citations': getattr(validation_result, 'missing_citations', []),
+                            'hallucinated_citations': getattr(validation_result, 'hallucinated_citations', [])
+                        }
+                        
+                        logger.info(
+                            f"✓ Validação: {'✅ VÁLIDO' if validation_dict['is_valid'] else '⚠️ COM RESSALVAS'} "
+                            f"(score: {validation_dict['grounding_score']:.2f}, "
+                            f"coverage: {validation_dict['citation_coverage']:.0%})"
+                        )
+                
+                except Exception as e:
+                    logger.error(f"❌ Erro ao validar citações: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    validation_dict = None
             
             return {
-                "resposta": "❌ Erro ao gerar resposta. Tente novamente.",
+                "resposta": response,
+                "fontes": sources,
+                "confianca": evaluation['confidence'],
+                "tipo_busca": "grounded",
+                "num_contextos": len(retrieved_docs),
+                "evaluation": evaluation,
+                "validation": validation_dict,
+                "grounding_score": validation_dict.get('grounding_score', 0) if validation_dict else 0
+            }
+        
+        else:
+            # 3b. Abstenção controlada
+            abstention_response = self._generate_abstention_response(
+                query=query,
+                reason=evaluation['reason']
+            )
+            
+            return {
+                "resposta": abstention_response,
                 "fontes": [],
-                "fontes_formatadas": [],
-                "confianca": 0.0,
-                "num_contextos": 0,
-                "tipo_busca": "error",
-                "error": str(e)
+                "confianca": evaluation['confidence'],
+                "tipo_busca": "abstention",
+                "num_contextos": len(retrieved_docs),
+                "evaluation": evaluation,
+                "validation": None,
+                "grounding_score": 0.0
             }
     
-    def _generate_abstention_response(self, query: str, evaluation: Dict) -> Dict:
-        """🆕 Gera resposta de abstenção controlada"""
-        from document_curator import get_document_curator
+    def get_stats(self) -> Dict:
+        """
+        Retorna estatísticas do RAG Chain
         
-        curator = get_document_curator()
-        corpus_summary = curator.generate_corpus_summary()
+        Returns:
+            Dict com estatísticas
+        """
+        try:
+            collection = self.vectorstore._collection
+            total_docs = collection.count()
+            
+            return {
+                'total_documents': total_docs,
+                'model': config.MODEL_NAME,
+                'temperature': config.TEMPERATURE,
+                'top_k': config.TOP_K_RESULTS,
+                'similarity_threshold': config.SIMILARITY_THRESHOLD,
+                'abstention_threshold': config.ABSTENTION_THRESHOLD,
+                'citation_validation': config.ENABLE_CITATION_VALIDATION
+            }
         
-        abstention_text = config.ABSTENTION_MESSAGES['low_relevance'].format(
-            corpus_summary=corpus_summary
-        )
-        
-        logger.info(f"🚫 Abstenção ativada: {evaluation['reason']}")
-        
-        return {
-            "resposta": abstention_text,
-            "fontes": [],
-            "fontes_formatadas": [],
-            "confianca": evaluation['confidence'],
-            "num_contextos": evaluation.get('num_docs', 0),
-            "tipo_busca": "abstention",
-            "evaluation": evaluation,
-            "grounding_score": 0.0
-        }
-    
-    def process_query_grounded(self, query: str, user_context: str = "") -> Dict:
-        """🆕 Processa query no modo grounded-only"""
-        logger.info(f"🔍 Processando (GROUNDED): {query[:80]}...")
-        
-        # Recuperar contexto
-        context = self.retrieve_context_enhanced(query, k=config.TOP_K_RESULTS)
-        
-        # Avaliar qualidade da recuperação
-        evaluation = self.evaluate_retrieval_quality(context)
-        
-        logger.info(f"📊 {evaluation['reason']}")
-        
-        # Gerar resposta (grounded ou abstenção)
-        response = self.generate_grounded_response(
-            query=query,
-            context_list=context,
-            evaluation=evaluation,
-            user_context=user_context
-        )
-        
-        return response
+        except Exception as e:
+            logger.error(f"Erro ao obter estatísticas: {e}")
+            return {}
+
+# ============================================================================
+# FUNÇÕES AUXILIARES
+# ============================================================================
 
 def initialize_grounded_rag_chain() -> GroundedRAGChain:
-    """Inicializa RAG Chain no modo grounded-only"""
-    return GroundedRAGChain(
+    """
+    Inicializa RAG Chain com configurações padrão
+    
+    Returns:
+        Instância de GroundedRAGChain
+    """
+    logger.info("🚀 Inicializando GroundedRAGChain...")
+    
+    if not config.GEMINI_API_KEY:
+        logger.error("❌ GEMINI_API_KEY não configurada")
+        raise ValueError("GEMINI_API_KEY não encontrada no arquivo .env")
+    
+    chain = GroundedRAGChain(
         api_key=config.GEMINI_API_KEY,
         vectorstore_path=config.VECTORSTORE_PATH
     )
+    
+    return chain
+
+# ============================================================================
+# TESTE STANDALONE
+# ============================================================================
+
+if __name__ == "__main__":
+    """Teste do RAG Chain"""
+    print("=" * 80)
+    print("🧪 TESTE DO GROUNDED RAG CHAIN")
+    print("=" * 80)
+    
+    try:
+        # Inicializar
+        chain = initialize_grounded_rag_chain()
+        
+        # Estatísticas
+        stats = chain.get_stats()
+        print(f"\n📊 Estatísticas:")
+        for key, value in stats.items():
+            print(f"   {key}: {value}")
+        
+        # Teste de query
+        test_query = "Quais são os benefícios de uma alimentação saudável?"
+        print(f"\n❓ Query de teste: '{test_query}'")
+        
+        result = chain.process_query_grounded(test_query)
+        
+        print(f"\n📄 Resposta:")
+        print(result['resposta'][:500] + "...")
+        print(f"\n📚 Fontes: {len(result['fontes'])}")
+        print(f"🎯 Confiança: {result['confianca']:.0%}")
+        print(f"🔍 Tipo: {result['tipo_busca']}")
+        
+        if result.get('validation'):
+            print(f"\n✓ Validação:")
+            print(f"   Valid: {result['validation']['is_valid']}")
+            print(f"   Score: {result['validation']['grounding_score']:.2f}")
+            print(f"   Coverage: {result['validation']['citation_coverage']:.0%}")
+        
+        print("\n✅ Teste concluído!")
+    
+    except Exception as e:
+        print(f"\n❌ Erro no teste: {e}")
+        import traceback
+        traceback.print_exc()
