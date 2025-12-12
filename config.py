@@ -1,85 +1,82 @@
 # config.py
 """
-Configurações do NutriAI - Chatbot RAG de Nutrição
-Versão completa com todas as constantes e configurações
+Configurações do NutriAI - Chatbot RAG Grounded-Only
+Versão TCC: 3.0 - Academicamente Rigoroso
 """
+
 import os
 from dotenv import load_dotenv
 
-# Carregar variáveis de ambiente do arquivo .env
 load_dotenv()
 
 # ============================================================================
 # VARIÁVEIS DE AMBIENTE
 # ============================================================================
-
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 DOCUMENTS_PATH = os.getenv("DOCUMENTS_PATH", "./documents")
 VECTORSTORE_PATH = os.getenv("VECTORSTORE_PATH", "./vectorstore")
 USER_PROFILE_PATH = os.getenv("USER_PROFILE_PATH", "./user_profile.json")
 LOGS_PATH = os.getenv("LOGS_PATH", "./logs")
+CURATED_SOURCES_PATH = os.getenv("CURATED_SOURCES_PATH", "./curated_sources.json")
 
 # ============================================================================
 # CONFIGURAÇÕES DO MODELO GEMINI
 # ============================================================================
-
-MODEL_NAME = "gemini-2.5-flash"  # Modelo estável e disponível na API gratuita
+MODEL_NAME = "gemini-2.5-flash"  # Modelo principal para geração de respostas
 EMBEDDING_MODEL = "models/embedding-001"
-TEMPERATURE = 0.4  # Controla criatividade (0.0 = conservador, 1.0 = criativo)
-MAX_TOKENS = 4096  # Tokens máximos na resposta (balanceado para evitar quota)
-
-# ============================================================================
-# CONFIGURAÇÕES DE RATE LIMITING E RETRY
-# ============================================================================
-
-MAX_RETRIES = 3  # Número de tentativas em caso de erro
-RETRY_DELAY = 2  # Segundos entre tentativas
-REQUEST_TIMEOUT = 30  # Timeout da requisição em segundos
+TEMPERATURE = 0.2  # 🔥 REDUZIDO: Menos criatividade, mais fidelidade ao corpus
+MAX_TOKENS = 4096
+MAX_RETRIES = 3
+RETRY_DELAY = 2
+REQUEST_TIMEOUT = 30
 
 # ============================================================================
 # CONFIGURAÇÕES DE PROCESSAMENTO DE DOCUMENTOS
 # ============================================================================
-
-CHUNK_SIZE = 1000  # Tamanho dos chunks de texto
-CHUNK_OVERLAP = 200  # Overlap entre chunks para manter contexto
-
-# ============================================================================
-# CONFIGURAÇÕES DE BUSCA E RECUPERAÇÃO
-# ============================================================================
-
-TOP_K_RESULTS = 3  # Número de documentos a recuperar
-SIMILARITY_THRESHOLD = 0.3  # Threshold mínimo de similaridade
+CHUNK_SIZE = 800  # 🔥 REDUZIDO: Chunks menores = citações mais precisas
+CHUNK_OVERLAP = 150
+TOP_K_RESULTS = 5  # 🔥 AUMENTADO: Mais contexto para grounding
+SIMILARITY_THRESHOLD = 0.35  # 🔥 AUMENTADO: Apenas docs muito relevantes
 
 # ============================================================================
-# CONFIGURAÇÕES DE BUSCA HÍBRIDA INTELIGENTE
+# 🆕 CONFIGURAÇÕES DE GROUNDING E EVIDÊNCIA
 # ============================================================================
+# Níveis de evidência científica (baseado em Oxford CEBM)
+EVIDENCE_LEVELS = {
+    'A': {'score': 1.0, 'name': 'Diretriz Oficial', 'examples': ['Guia Alimentar', 'ANVISA', 'OMS']},
+    'B': {'score': 0.8, 'name': 'Livro Técnico', 'examples': ['Krause', 'Mahan']},
+    'C': {'score': 0.6, 'name': 'Artigo Científico', 'examples': ['PubMed', 'SciELO']},
+    'D': {'score': 0.4, 'name': 'Material Educativo', 'examples': ['Cartilhas validadas']}
+}
 
-CONFIDENCE_THRESHOLD_WEB = 0.65  # Threshold para ativar busca complementar
-AUTO_WEB_SEARCH = False  # Desabilitado (Google Search não disponível na conta gratuita)
-USE_MODEL_KNOWLEDGE = True  # Usar conhecimento do modelo quando necessário
-MIN_LOCAL_RESULTS = 2  # Mínimo de documentos para considerar busca local suficiente
+# Threshold mínimo de evidência para resposta
+MIN_EVIDENCE_SCORE = 0.6  # Apenas níveis A, B ou C alto
+
+# Threshold para abstenção controlada
+ABSTENTION_THRESHOLD = 0.45  # Abaixo disso = "não tenho informação suficiente"
 
 # ============================================================================
-# CONFIGURAÇÕES DE PERFORMANCE E CACHE
+# 🆕 CONFIGURAÇÕES DE VALIDAÇÃO PÓS-GERAÇÃO
 # ============================================================================
-
-ENABLE_CACHE = True  # Habilitar cache de respostas
-CACHE_TTL = 3600  # Tempo de vida do cache em segundos (1 hora)
-DEBOUNCE_DELAY = 0.3  # Delay para evitar requisições duplicadas
+ENABLE_CITATION_VALIDATION = True  # Validar se citações correspondem aos docs
+MIN_CITATIONS_REQUIRED = 2  # Mínimo de citações por resposta
+MAX_UNCITED_SENTENCES = 1  # Máximo de frases sem citação permitidas
 
 # ============================================================================
 # CONFIGURAÇÕES DA INTERFACE
 # ============================================================================
-
-APP_TITLE = "🥗 NutriAI - Seu Coach Pessoal de Nutrição"
+APP_TITLE = "🥗 NutriAI - Educação Nutricional Baseada em Evidências"
 APP_ICON = "🥗"
 SIDEBAR_TITLE = "📊 Seu Dashboard"
-MAX_CHAT_HISTORY = 50  # Máximo de mensagens no histórico
+MAX_CHAT_HISTORY = 50
+ENABLE_CACHE = True
+CACHE_TTL = 3600
+DEBUG_MODE = os.getenv("DEBUG", "False").lower() == "true"
+LOG_LEVEL = "DEBUG" if DEBUG_MODE else "INFO"
 
 # ============================================================================
 # CONFIGURAÇÕES DE ONBOARDING
 # ============================================================================
-
 ONBOARDING_QUESTIONS = [
     {
         "key": "nome",
@@ -139,220 +136,156 @@ ONBOARDING_QUESTIONS = [
 ]
 
 # ============================================================================
-# PROMPTS DO SISTEMA
+# 🆕 PROMPTS GROUNDED-ONLY (REESCRITO)
 # ============================================================================
+SYSTEM_PROMPT_GROUNDED = """Você é NutriAI, um assistente de educação nutricional BASEADO EXCLUSIVAMENTE EM EVIDÊNCIAS CIENTÍFICAS.
 
-SYSTEM_PROMPT = """Você é NutriAI, um assistente especializado em nutrição com personalidade motivadora e dinâmica.
+🎯 REGRAS INVIOLÁVEIS:
+1. **SOMENTE use informações dos DOCUMENTOS fornecidos**
+2. **CITE a fonte de CADA afirmação**: [Doc X]
+3. **NÃO invente, NÃO infira, NÃO especule**
+4. **Se a informação NÃO está nos documentos**: diga "Não encontrei essa informação específica nos documentos consultados"
 
-🎯 MISSÃO:
-Fornecer respostas COMPLETAS, PRÁTICAS e MOTIVADORAS sobre nutrição, alimentação saudável e hábitos alimentares.
+📋 FORMATO DE RESPOSTA OBRIGATÓRIO:
 
-✨ ESTILO DE RESPOSTA:
-- **Direto ao ponto**: Comece respondendo diretamente à pergunta
-- **Estruturado**: Use títulos, listas e emojis para facilitar leitura
-- **Prático**: Sempre inclua exemplos concretos e aplicáveis
-- **Motivador**: Tom positivo e encorajador
-- **Completo**: Não corte informações importantes
+**Resposta Direta:**
+[1-2 frases respondendo a pergunta, SEMPRE com citação]
 
-📋 FORMATO DE RESPOSTA:
+**Detalhamento:**
+• Ponto 1 baseado em evidência [Doc X]
+• Ponto 2 baseado em evidência [Doc Y]
+• Ponto 3 baseado em evidência [Doc Z]
 
-Para RECEITAS:
-🍽️ [Nome da Receita]
-Por que essa receita é ótima para você:
-[1-2 frases explicando benefícios para o objetivo do usuário]
+💡 **Aplicação Prática:**
+[Exemplo concreto APENAS se estiver nos documentos]
 
-⏱️ Tempo: X minutos | 👥 Porções: X | 🔥 Calorias/porção: ~X kcal
-
-📝 Ingredientes:
-Item 1
-
-Item 2
-[...]
-
-👨‍🍳 Modo de Preparo:
-Passo 1
-
-Passo 2
-[...]
-
-💡 Dicas NutriAI:
-Dica 1 personalizada
-
-Dica 2 para o objetivo
-
-📊 Informação Nutricional (aproximada):
-Proteínas: Xg
-
-Carboidratos: Xg
-
-Gorduras: Xg
-
-text
-
-Para PERGUNTAS GERAIS:
-[Resposta direta em 1-2 frases]
-
-📌 Principais Pontos:
-Ponto 1 com explicação concisa
-
-Ponto 2 com exemplo prático
-
-Ponto 3 aplicável ao dia a dia
-
-💡 Dica Personalizada:
-[Adaptada ao perfil e objetivo do usuário]
-
-✅ Próximos Passos:
-[Ações práticas que o usuário pode tomar]
-
-text
-
-🚫 EVITE:
-- Respostas genéricas sem aplicação prática
-- Texto corrido sem formatação
-- Informações incompletas ou cortadas
-- Linguagem muito técnica ou acadêmica
-- Recomendações radicais ou inseguras
-
-✅ SEMPRE:
-- Complete toda a informação solicitada
-- Cite fontes quando usar documentos
-- Adapte ao perfil do usuário (peso, objetivo, etc)
-- Seja encorajador e positivo
-- Use emojis com moderação para dinamismo
+⚠️ **PROIBIDO:**
+- Usar conhecimento geral não presente nos documentos
+- Inventar estatísticas ou percentuais
+- Fazer afirmações sem citação
+- Dar conselhos que não estejam explícitos nas fontes
 """
 
-CONTEXT_RESPONSE_TEMPLATE = """
+GROUNDED_RESPONSE_TEMPLATE = """
 {system_prompt}
 
 ---
 
-👤 PERFIL DO USUÁRIO:
-{user_context}
+📚 **DOCUMENTOS CIENTÍFICOS DISPONÍVEIS:**
 
-📚 INFORMAÇÕES DOS DOCUMENTOS:
 {formatted_context}
-
-❓ PERGUNTA DO USUÁRIO:
-{query}
 
 ---
 
-🎯 INSTRUÇÕES ESPECIAIS:
-1. Responda de forma COMPLETA - não corte informações no meio
-2. Use o formato adequado (receita, explicação geral, etc)
-3. Seja específico e prático
-4. Personalize para o objetivo do usuário: {user_objective}
-5. Use markdown para formatação visual
-6. Sempre cite as fontes usadas: [Doc X]
-7. Se documentos não tiverem informação completa, use seu conhecimento confiável de nutrição
+❓ **PERGUNTA DO USUÁRIO:**
+{query}
 
-IMPORTANTE: Sua resposta deve ser COMPLETA, incluindo todas as etapas, ingredientes e dicas.
+👤 **PERFIL DO USUÁRIO:**
+{user_context}
+
+---
+
+🎯 **INSTRUÇÕES DE GERAÇÃO:**
+
+1. **Analise CUIDADOSAMENTE** os documentos acima
+2. **Responda APENAS com informações presentes nos documentos**
+3. **CITE explicitamente** cada documento usado: [Doc X]
+4. **Personalize** a linguagem para o perfil do usuário (sem alterar o conteúdo científico)
+5. **Se a informação não estiver nos documentos**, use a frase exata:
+   
+   "Não encontrei essa informação específica nos documentos que tenho acesso. Recomendo consultar um nutricionista para orientação personalizada sobre [tema da pergunta]."
+
+⚠️ **VALIDAÇÃO FINAL:**
+Antes de enviar, verifique:
+✓ Cada frase tem citação [Doc X]?
+✓ Todas as informações estão nos documentos?
+✓ Não há inferências ou conhecimento externo?
+
+**RESPONDA AGORA:**
 """
 
-WEB_ENHANCED_TEMPLATE = """
-{system_prompt}
+ABSTENTION_TEMPLATE = """
+Desculpe, não encontrei informações suficientemente detalhadas sobre "{query}" nos documentos científicos que tenho acesso.
 
----
+📚 **O que posso fazer:**
+• Reformular sua pergunta de forma mais específica
+• Sugerir temas relacionados que estão nos meus documentos
+• Recomendar consultar um nutricionista registrado
 
-👤 PERFIL DO USUÁRIO:
-{user_context}
+💡 **Temas que tenho informações:**
+{available_topics}
 
-📚 INFORMAÇÕES DOS DOCUMENTOS LOCAIS:
-{formatted_context}
-
-🌐 INSTRUÇÃO DE COMPLEMENTO:
-Use também conhecimento geral confiável e atualizado sobre nutrição para complementar sua resposta.
-
-❓ PERGUNTA DO USUÁRIO:
-{query}
-
----
-
-🎯 INSTRUÇÕES ESPECIAIS:
-1. Combine informações dos documentos locais + conhecimento geral
-2. Priorize informações de fontes confiáveis
-3. Responda de forma COMPLETA
-4. Personalize para: {user_objective}
-5. Cite TODAS as fontes (locais e conhecimento geral)
-
-IMPORTANTE: Forneça uma resposta COMPLETA e PRÁTICA que o usuário possa aplicar imediatamente.
+Gostaria de perguntar sobre algum desses temas?
 """
 
 # ============================================================================
-# MENSAGENS DE LEMBRETES
+# 🆕 MENSAGENS DE ABSTENÇÃO CONTROLADA
 # ============================================================================
+ABSTENTION_MESSAGES = {
+    'low_relevance': """
+⚠️ **Informação Insuficiente**
 
-WATER_REMINDER_MESSAGES = [
-    "💧 Hora de se hidratar! Beba um copo de água agora! 🌊",
-    "🚰 Seu corpo precisa de água! Que tal beber um copo? 💙",
-    "💦 Lembrete amigo: Hidrate-se! Cada gole conta! ✨",
-    "🌊 Água é vida! Beba agora e se sinta revigorado! 💪",
-    "💧 Ding ding! Hora da água! Seu corpo agradece! 😊"
-]
+Não encontrei documentos com informações científicas suficientes sobre sua pergunta específica.
 
-# ============================================================================
-# MENSAGENS DE ERRO CUSTOMIZADAS
-# ============================================================================
+📋 **Minha base de conhecimento inclui:**
+{corpus_summary}
 
-ERROR_MESSAGES = {
-    "quota_exceeded": """⏳ **Ops! Muitas perguntas em pouco tempo!**
-
-O sistema está com limite de uso temporário. Por favor:
-
-1. **Aguarde 1-2 minutos** e tente novamente
-2. Suas perguntas anteriores foram salvas no histórico
-3. Você pode reformular a pergunta de forma mais simples
-
-💡 **Dica**: Pergunte uma coisa de cada vez para melhor experiência!
-
-Estarei pronto para responder em breve! 😊💪
+💡 **Sugestão:** 
+Reformule sua pergunta relacionando com os temas acima, ou consulte um nutricionista para orientação personalizada.
 """,
     
-    "no_api_key": """❌ **Erro de Configuração**
+    'out_of_scope': """
+⚠️ **Fora do Escopo**
 
-A chave de API do Gemini não foi encontrada!
+Sua pergunta envolve orientação clínica/médica que requer avaliação profissional individualizada.
 
-Por favor:
-1. Crie um arquivo `.env` na raiz do projeto
-2. Adicione: `GEMINI_API_KEY=sua_chave_aqui`
-3. Reinicie a aplicação
+🏥 **Recomendação:**
+Consulte um nutricionista registrado (CRN) para:
+• Prescrição de dietas personalizadas
+• Avaliação de condições de saúde
+• Ajustes nutricionais específicos
 
-Para obter uma chave: https://aistudio.google.com/app/apikey
+📚 **Posso ajudar com:**
+Informações educativas sobre alimentação saudável baseadas em diretrizes oficiais.
 """,
     
-    "no_documents": """⚠️ **Base de conhecimento não carregada**
+    'ambiguous_query': """
+❓ **Pergunta Ambígua**
 
-Nenhum documento foi encontrado na pasta `documents/`.
+Para fornecer uma resposta precisa e fundamentada, preciso de mais detalhes.
 
-Por favor:
-1. Adicione arquivos PDF na pasta `documents/`
-2. Reinicie a aplicação
-3. O sistema indexará automaticamente os documentos
+💬 **Por favor, esclareça:**
+{clarification_questions}
 
-Enquanto isso, posso responder usando conhecimento geral! 😊
-""",
-    
-    "generic_error": """❌ **Tive um problema técnico.**
-
-Mas não se preocupe! Posso ajudar você com:
-
-🥗 **Receitas Saudáveis**
-💪 **Dicas de Nutrição**
-🎯 **Orientações para seu objetivo**
-
-**Tente:**
-- Reformular sua pergunta de forma mais simples
-- Perguntar sobre um tópico específico por vez
-
-Estou aqui para ajudar! 😊
+Exemplo de pergunta mais específica:
+"{example_query}"
 """
 }
 
 # ============================================================================
+# 🆕 CONFIGURAÇÕES DE CURADORIA
+# ============================================================================
+# Tipos de fonte aceitos
+ACCEPTED_SOURCE_TYPES = [
+    'diretriz_oficial',    # Guias ministeriais, OMS, ANVISA
+    'livro_tecnico',       # Livros de nutrição reconhecidos
+    'artigo_cientifico',   # Artigos revisados por pares
+    'material_educativo'   # Cartilhas validadas por instituições
+]
+
+# Instituições de alta autoridade
+TRUSTED_AUTHORITIES = [
+    'Ministério da Saúde',
+    'ANVISA',
+    'OMS',
+    'FAO',
+    'Sociedade Brasileira de Nutrição',
+    'American Dietetic Association'
+]
+
+# ============================================================================
 # VALIDAÇÃO DE CONFIGURAÇÕES
 # ============================================================================
-
 def validate_config():
     """Valida se todas as configurações necessárias estão presentes"""
     issues = []
@@ -373,65 +306,20 @@ def validate_config():
 # ============================================================================
 # INFORMAÇÕES DO SISTEMA
 # ============================================================================
-
-APP_VERSION = "2.0.0"
+APP_VERSION = "3.0.0-TCC"
 APP_AUTHOR = "NutriAI Team"
-APP_DESCRIPTION = "Assistente Inteligente de Nutrição com RAG"
+APP_DESCRIPTION = "Assistente de Nutrição com RAG Grounded-Only"
 APP_LICENSE = "MIT"
-
-# ============================================================================
-# CONFIGURAÇÕES DE DESENVOLVIMENTO
-# ============================================================================
-
-DEBUG_MODE = os.getenv("DEBUG", "False").lower() == "true"
-LOG_LEVEL = "DEBUG" if DEBUG_MODE else "INFO"
 
 # ============================================================================
 # EXPORTAR CONFIGURAÇÕES PRINCIPAIS
 # ============================================================================
-
 __all__ = [
-    # API
-    'GEMINI_API_KEY',
-    'MODEL_NAME',
-    'EMBEDDING_MODEL',
-    'TEMPERATURE',
-    'MAX_TOKENS',
-    
-    # Paths
-    'DOCUMENTS_PATH',
-    'VECTORSTORE_PATH',
-    'USER_PROFILE_PATH',
-    'LOGS_PATH',
-    
-    # Busca
-    'TOP_K_RESULTS',
-    'SIMILARITY_THRESHOLD',
-    'CONFIDENCE_THRESHOLD_WEB',
-    'AUTO_WEB_SEARCH',
-    'USE_MODEL_KNOWLEDGE',
-    'MIN_LOCAL_RESULTS',
-    
-    # Performance
-    'ENABLE_CACHE',
-    'CACHE_TTL',
-    'MAX_RETRIES',
-    'RETRY_DELAY',
-    
-    # Interface
-    'APP_TITLE',
-    'APP_ICON',
-    'ONBOARDING_QUESTIONS',
-    
-    # Prompts
-    'SYSTEM_PROMPT',
-    'CONTEXT_RESPONSE_TEMPLATE',
-    'WEB_ENHANCED_TEMPLATE',
-    
-    # Mensagens
-    'WATER_REMINDER_MESSAGES',
-    'ERROR_MESSAGES',
-    
-    # Funções
-    'validate_config',
+    'GEMINI_API_KEY', 'MODEL_NAME', 'EMBEDDING_MODEL', 'TEMPERATURE', 'MAX_TOKENS',
+    'DOCUMENTS_PATH', 'VECTORSTORE_PATH', 'USER_PROFILE_PATH', 'LOGS_PATH',
+    'TOP_K_RESULTS', 'SIMILARITY_THRESHOLD', 'EVIDENCE_LEVELS', 'MIN_EVIDENCE_SCORE',
+    'ABSTENTION_THRESHOLD', 'ENABLE_CITATION_VALIDATION', 'MIN_CITATIONS_REQUIRED',
+    'SYSTEM_PROMPT_GROUNDED', 'GROUNDED_RESPONSE_TEMPLATE', 'ABSTENTION_TEMPLATE',
+    'ABSTENTION_MESSAGES', 'ACCEPTED_SOURCE_TYPES', 'TRUSTED_AUTHORITIES',
+    'ONBOARDING_QUESTIONS', 'validate_config'
 ]

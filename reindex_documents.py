@@ -1,164 +1,124 @@
 # reindex_documents.py
 """
-Script para reindexar documentos com novo modelo de embeddings
+Script de Reindexação de Documentos Curados
+Versão TCC: 3.0
 """
-import os
-import shutil
+
+import sys
 import logging
 from pathlib import Path
 
 import config
-from document_manager import DocumentManager
+from document_manager import initialize_document_manager
+from document_curator import get_document_curator
 
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s'
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
-
-def reindex_all():
-    """Reindexar todos os documentos"""
+def reindex_curated_documents(force: bool = False) -> bool:
+    """
+    Reindexar APENAS documentos curados
     
-    print("\n" + "="*80)
-    print("🔄 REINDEXAÇÃO DE DOCUMENTOS")
-    print("="*80)
+    Args:
+        force: Se True, deleta vector store existente
     
-    # Passo 1: Deletar vectorstore antigo
-    vectorstore_path = Path(config.VECTORSTORE_PATH)
-    
-    if vectorstore_path.exists():
-        print(f"\n🗑️  Deletando vectorstore antigo: {vectorstore_path}")
-        try:
-            shutil.rmtree(vectorstore_path)
-            print("   ✓ Vectorstore deletado")
-        except Exception as e:
-            print(f"   ⚠️  Erro ao deletar: {e}")
-            print("   Continuando...")
-    else:
-        print(f"\n📁 Vectorstore não existe ainda: {vectorstore_path}")
-    
-    # Passo 2: Verificar se há documentos
-    docs_path = Path(config.DOCUMENTS_PATH)
-    
-    if not docs_path.exists():
-        print(f"\n❌ Pasta de documentos não encontrada: {docs_path}")
-        print("   Crie a pasta e adicione arquivos PDF/TXT")
-        return False
-    
-    # Contar arquivos
-    pdf_files = list(docs_path.glob("**/*.pdf"))
-    txt_files = list(docs_path.glob("**/*.txt"))
-    total_files = len(pdf_files) + len(txt_files)
-    
-    print(f"\n📚 Documentos encontrados:")
-    print(f"   PDFs: {len(pdf_files)}")
-    print(f"   TXTs: {len(txt_files)}")
-    print(f"   Total: {total_files}")
-    
-    if total_files == 0:
-        print("\n❌ Nenhum documento encontrado!")
-        print(f"   Adicione arquivos PDF ou TXT em: {docs_path}")
-        return False
-    
-    # Listar arquivos
-    print("\n📄 Arquivos:")
-    for pdf in pdf_files[:5]:  # Mostrar até 5
-        print(f"   - {pdf.name}")
-    if len(pdf_files) > 5:
-        print(f"   ... e mais {len(pdf_files) - 5} arquivos")
-    
-    # Passo 3: Criar novo DocumentManager
-    print(f"\n🔨 Inicializando DocumentManager...")
+    Returns:
+        True se bem-sucedido
+    """
     try:
-        manager = DocumentManager(
-            api_key=config.GEMINI_API_KEY,
-            vectorstore_path=str(vectorstore_path)
-        )
-        print("   ✓ DocumentManager inicializado")
-    except Exception as e:
-        print(f"   ❌ Erro: {e}")
-        return False
-    
-    # Passo 4: Carregar documentos
-    print(f"\n📂 Carregando documentos de: {docs_path}")
-    try:
-        documents = manager.load_documents_from_directory(str(docs_path))
-        print(f"   ✓ {len(documents)} documentos carregados")
-    except Exception as e:
-        print(f"   ❌ Erro ao carregar: {e}")
-        return False
-    
-    if not documents:
-        print("   ❌ Nenhum documento foi carregado!")
-        return False
-    
-    # Passo 5: Processar documentos
-    print(f"\n⚙️  Processando documentos em chunks...")
-    try:
-        processed_docs = manager.process_documents(documents)
-        print(f"   ✓ {len(processed_docs)} chunks criados")
+        logger.info("=" * 80)
+        logger.info("🔄 REINDEXAÇÃO DE DOCUMENTOS CURADOS")
+        logger.info("=" * 80)
         
-        # Estatísticas
-        avg_size = sum(len(d.page_content) for d in processed_docs) / len(processed_docs)
-        print(f"   📊 Tamanho médio: {avg_size:.0f} caracteres")
-    except Exception as e:
-        print(f"   ❌ Erro ao processar: {e}")
-        return False
+        # 1. Verificar curadoria
+        curator = get_document_curator()
+        approved_files = curator.get_approved_files()
+        
+        if not approved_files:
+            logger.error("❌ Nenhum documento na lista de curadoria!")
+            logger.info("💡 Execute primeiro: python -m scripts.curate_documents")
+            return False
+        
+        logger.info(f"📋 {len(approved_files)} documentos aprovados para indexação")
+        
+        # 2. Inicializar gerenciador
+        manager = initialize_document_manager()
+        
+        # 3. Deletar vector store se force=True
+        if force:
+            logger.info("🗑️ Deletando vector store existente...")
+            manager.delete_vectorstore()
+        
+        # 4. Carregar documentos curados
+        doc_path = Path(config.DOCUMENTS_PATH)
+        if not doc_path.exists():
+            logger.error(f"❌ Diretório não encontrado: {doc_path}")
+            return False
+        
+        logger.info(f"📂 Carregando documentos de: {doc_path}")
+        
+        documents = manager.load_documents_from_directory(
+            str(doc_path),
+            validate_curation=True  # Validação obrigatória
+        )
+        
+        if not documents:
+            logger.error("❌ Nenhum documento curado carregado!")
+            logger.info("Verifique se os arquivos PDF estão na pasta documents/")
+            logger.info("E se os nomes correspondem aos da lista de curadoria")
+            return False
+        
+        logger.info(f"✓ {len(documents)} documentos carregados")
+        
+        # 5. Processar documentos
+        logger.info("⚙️ Processando documentos em chunks...")
+        processed_docs = manager.process_documents(documents)
+        
+        if not processed_docs:
+            logger.error("❌ Nenhum chunk criado!")
+            return False
+        
+        logger.info(f"✓ {len(processed_docs)} chunks criados")
+        
+        # 6. Criar vector store
+        logger.info("💾 Criando vector store...")
+        manager.create_vectorstore(processed_docs)
+        
+        # 7. Verificar resultado
+        stats = manager.get_document_stats()
+        logger.info("=" * 80)
+        logger.info("✅ REINDEXAÇÃO CONCLUÍDA COM SUCESSO!")
+        logger.info("=" * 80)
+        logger.info(f"📊 Estatísticas:")
+        logger.info(f"   • Documentos curados: {len(approved_files)}")
+        logger.info(f"   • Documentos carregados: {len(documents)}")
+        logger.info(f"   • Chunks indexados: {stats['total_chunks']}")
+        logger.info(f"   • Vector store: {stats['vectorstore_path']}")
+        logger.info("=" * 80)
+        
+        return True
     
-    # Passo 6: Criar vectorstore
-    print(f"\n🔨 Criando vectorstore com novo modelo de embeddings...")
-    print(f"   Modelo: neuralmind/bert-base-portuguese-cased")
-    print(f"   Isso pode levar alguns minutos...")
-    
-    try:
-        vectorstore = manager.create_vectorstore(processed_docs)
-        print(f"   ✓ Vectorstore criado com sucesso!")
     except Exception as e:
-        print(f"   ❌ Erro ao criar vectorstore: {e}")
+        logger.error(f"❌ Erro durante reindexação: {e}")
         import traceback
         traceback.print_exc()
         return False
-    
-    # Passo 7: Verificar indexação
-    print(f"\n✅ Verificando indexação...")
-    try:
-        stats = manager.get_document_stats()
-        print(f"   Total de chunks indexados: {stats['total_chunks']}")
-        print(f"   Status: {stats['status']}")
-    except Exception as e:
-        print(f"   ⚠️  Erro ao verificar: {e}")
-    
-    # Passo 8: Teste rápido
-    print(f"\n🧪 Teste rápido de busca...")
-    try:
-        test_query = "alimentação saudável"
-        results = manager.search_documents(test_query, k=3)
-        
-        if results:
-            print(f"   ✓ Busca funcionando! {len(results)} resultados para '{test_query}'")
-            print(f"\n   📄 Melhor resultado:")
-            doc, score = results[0]
-            print(f"      Score: {score:.0%}")
-            print(f"      Preview: {doc.page_content[:150]}...")
-        else:
-            print(f"   ⚠️  Nenhum resultado encontrado para '{test_query}'")
-    except Exception as e:
-        print(f"   ⚠️  Erro no teste: {e}")
-    
-    print("\n" + "="*80)
-    print("✅ REINDEXAÇÃO CONCLUÍDA COM SUCESSO!")
-    print("="*80)
-    print("\nAgora execute: python test_fase1.py")
-    
-    return True
-
 
 if __name__ == "__main__":
-    success = reindex_all()
+    import argparse
     
-    if not success:
-        print("\n❌ Reindexação falhou. Verifique os erros acima.")
-        exit(1)
+    parser = argparse.ArgumentParser(description="Reindexar documentos curados")
+    parser.add_argument(
+        '--force',
+        action='store_true',
+        help='Forçar reindexação (deleta vector store existente)'
+    )
     
-    exit(0)
+    args = parser.parse_args()
+    
+    success = reindex_curated_documents(force=args.force)
+    
+    sys.exit(0 if success else 1)
