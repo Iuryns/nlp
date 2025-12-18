@@ -1,127 +1,295 @@
 # embeddings_manager.py
 """
-Gerenciador de Embeddings com Singleton
-Wrapper compatível com LangChain para SentenceTransformer
-Versão: 2.0
+Gerenciador de Embeddings (Singleton)
+Versão TCC: 2.0 - Otimizado com Cache e Singleton
 """
+
 import logging
 from typing import List
+import numpy as np
 from sentence_transformers import SentenceTransformer
-from langchain_core.embeddings import Embeddings
+from langchain_huggingface import HuggingFaceEmbeddings
 
+import config
+
+logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# 🔥 SINGLETON GLOBAL
-_embeddings_instance = None
-
-
-class SentenceTransformerEmbeddings(Embeddings):
+class EmbeddingsManager:
     """
-    Wrapper para SentenceTransformer compatível com LangChain
-    Implementa a interface Embeddings necessária para Chroma
+    Gerenciador singleton de embeddings
+    
+    Garante que apenas uma instância do modelo seja carregada na memória,
+    economizando recursos e tempo de inicialização.
     """
     
-    def __init__(self, model_name: str = "neuralmind/bert-base-portuguese-cased"):
-        """
-        Inicializa o modelo de embeddings
+    _instance = None
+    _initialized = False
+    
+    def __new__(cls):
+        """Implementação do padrão Singleton"""
+        if cls._instance is None:
+            cls._instance = super(EmbeddingsManager, cls).__new__(cls)
+        return cls._instance
+    
+    def __init__(self):
+        """Inicializa o gerenciador de embeddings"""
+        # Evitar reinicialização
+        if self._initialized:
+            return
         
-        Args:
-            model_name: Nome do modelo do HuggingFace
-        """
-        self.model_name = model_name
-        self.model = None
-        self._load_model()
-    
-    def _load_model(self):
-        """Carrega o modelo SentenceTransformer"""
+        logger.info("🚀 Inicializando embeddings manager (singleton)")
+        
         try:
-            logger.info(f"🔄 Carregando modelo: {self.model_name}")
-            self.model = SentenceTransformer(self.model_name)
-            logger.info(f"✓ Modelo carregado com sucesso")
-        except Exception as e:
-            logger.error(f"❌ Erro ao carregar {self.model_name}: {e}")
-            # Fallback para modelo mais leve
-            logger.info("🔄 Usando fallback: all-MiniLM-L6-v2")
-            self.model_name = "all-MiniLM-L6-v2"
-            self.model = SentenceTransformer(self.model_name)
-    
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        """
-        Gera embeddings para múltiplos documentos
-        Interface requerida pelo LangChain
-        
-        Args:
-            texts: Lista de textos para gerar embeddings
+            # Carregar modelo
+            logger.info(f"🔄 Carregando modelo: {config.EMBEDDINGS_MODEL}")
             
-        Returns:
-            Lista de vetores de embeddings
-        """
-        if not texts:
-            return []
+            self.model = SentenceTransformer(config.EMBEDDINGS_MODEL)
+            
+            # Configurar para uso com LangChain
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name=config.EMBEDDINGS_MODEL,
+                model_kwargs={'device': 'cpu'},
+                encode_kwargs={
+                    'normalize_embeddings': True,
+                    'batch_size': 32
+                }
+            )
+            
+            logger.info("✓ Modelo carregado com sucesso")
+            logger.info(f"   Dimensão: {self.model.get_sentence_embedding_dimension()}")
+            
+            self._initialized = True
+            logger.info("✓ Embeddings manager inicializado")
         
-        try:
-            # SentenceTransformer.encode retorna numpy array
-            embeddings = self.model.encode(texts, show_progress_bar=False)
-            # Converter para lista de listas
-            return embeddings.tolist()
         except Exception as e:
-            logger.error(f"❌ Erro ao gerar embeddings de documentos: {e}")
+            logger.error(f"❌ Erro ao inicializar embeddings: {e}")
             raise
     
-    def embed_query(self, text: str) -> List[float]:
+    def embed_query(self, text: str) -> np.ndarray:
         """
-        Gera embedding para uma query única
-        Interface requerida pelo LangChain
+        Gera embedding para uma query
         
         Args:
             text: Texto da query
-            
+        
         Returns:
-            Vetor de embedding
+            Array numpy com embedding
         """
         try:
-            # SentenceTransformer.encode aceita string única
-            embedding = self.model.encode(text, show_progress_bar=False)
-            # Converter para lista
-            return embedding.tolist()
+            embedding = self.model.encode(text, convert_to_numpy=True)
+            return embedding
         except Exception as e:
-            logger.error(f"❌ Erro ao gerar embedding de query: {e}")
+            logger.error(f"❌ Erro ao gerar embedding: {e}")
             raise
-
-
-def get_embeddings(force_reload: bool = False) -> SentenceTransformerEmbeddings:
-    """
-    Retorna instância singleton de embeddings
     
-    Args:
-        force_reload: Se True, força recarregar o modelo
+    def embed_documents(self, texts: List[str]) -> List[np.ndarray]:
+        """
+        Gera embeddings para múltiplos documentos
         
+        Args:
+            texts: Lista de textos
+        
+        Returns:
+            Lista de embeddings
+        """
+        try:
+            embeddings = self.model.encode(
+                texts,
+                convert_to_numpy=True,
+                show_progress_bar=True,
+                batch_size=32
+            )
+            return embeddings
+        except Exception as e:
+            logger.error(f"❌ Erro ao gerar embeddings: {e}")
+            raise
+    
+    def get_langchain_embeddings(self) -> HuggingFaceEmbeddings:
+        """
+        Retorna objeto de embeddings compatível com LangChain
+        
+        Returns:
+            HuggingFaceEmbeddings configurado
+        """
+        return self.embeddings
+    
+    def get_dimension(self) -> int:
+        """
+        Retorna dimensão dos embeddings
+        
+        Returns:
+            Dimensão do vetor de embedding
+        """
+        return self.model.get_sentence_embedding_dimension()
+    
+    def calculate_similarity(self, text1: str, text2: str) -> float:
+        """
+        Calcula similaridade cosseno entre dois textos
+        
+        Args:
+            text1: Primeiro texto
+            text2: Segundo texto
+        
+        Returns:
+            Score de similaridade (0.0 a 1.0)
+        """
+        try:
+            from sentence_transformers import util
+            
+            emb1 = self.embed_query(text1)
+            emb2 = self.embed_query(text2)
+            
+            similarity = float(util.cos_sim(emb1, emb2)[0][0])
+            
+            return similarity
+        except Exception as e:
+            logger.error(f"❌ Erro ao calcular similaridade: {e}")
+            return 0.0
+    
+    def is_initialized(self) -> bool:
+        """
+        Verifica se o gerenciador está inicializado
+        
+        Returns:
+            True se inicializado
+        """
+        return self._initialized
+    
+    def get_model_info(self) -> dict:
+        """
+        Retorna informações sobre o modelo
+        
+        Returns:
+            Dict com informações do modelo
+        """
+        return {
+            'model_name': config.EMBEDDINGS_MODEL,
+            'dimension': self.get_dimension(),
+            'initialized': self._initialized,
+            'device': 'cpu'
+        }
+
+# ============================================================================
+# SINGLETON GLOBAL
+# ============================================================================
+
+_embeddings_instance = None
+
+def get_embeddings_manager() -> EmbeddingsManager:
+    """
+    Retorna instância singleton do embeddings manager
+    
     Returns:
-        Instância de SentenceTransformerEmbeddings
+        Instância única do EmbeddingsManager
     """
     global _embeddings_instance
     
-    if _embeddings_instance is None or force_reload:
-        logger.info("🚀 Inicializando embeddings manager (singleton)")
-        
-        # 🎯 ESCOLHA DO MODELO
-        # Opção 1: Multilingual de alta qualidade (RECOMENDADO)
-        model_name = "sentence-transformers/paraphrase-multilingual-mpnet-base-v2"
-        
-        # Opção 2: Português específico (se preferir)
-        # model_name = "rufimelo/Legal-BERTimbau-sts-base-ma-v3"
-        
-        # Opção 3: Multilingual menor (mais rápido)
-        # model_name = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-        
-        _embeddings_instance = SentenceTransformerEmbeddings(model_name=model_name)
-        logger.info("✓ Embeddings manager inicializado")
+    if _embeddings_instance is None:
+        _embeddings_instance = EmbeddingsManager()
     
     return _embeddings_instance
 
+# ============================================================================
+# FUNÇÕES DE CONVENIÊNCIA
+# ============================================================================
 
-def clear_embeddings():
-    """Limpa a instância singleton (útil para testes)"""
-    global _embeddings_instance
-    _embeddings_instance = None
-    logger.info("🗑️ Cache de embeddings limpo")
+def embed_query(text: str) -> np.ndarray:
+    """
+    Função de conveniência para gerar embedding de query
+    
+    Args:
+        text: Texto da query
+    
+    Returns:
+        Embedding
+    """
+    manager = get_embeddings_manager()
+    return manager.embed_query(text)
+
+def embed_documents(texts: List[str]) -> List[np.ndarray]:
+    """
+    Função de conveniência para gerar embeddings de documentos
+    
+    Args:
+        texts: Lista de textos
+    
+    Returns:
+        Lista de embeddings
+    """
+    manager = get_embeddings_manager()
+    return manager.embed_documents(texts)
+
+def get_langchain_embeddings() -> HuggingFaceEmbeddings:
+    """
+    Função de conveniência para obter embeddings do LangChain
+    
+    Returns:
+        HuggingFaceEmbeddings configurado
+    """
+    manager = get_embeddings_manager()
+    return manager.get_langchain_embeddings()
+
+def calculate_similarity(text1: str, text2: str) -> float:
+    """
+    Função de conveniência para calcular similaridade
+    
+    Args:
+        text1: Primeiro texto
+        text2: Segundo texto
+    
+    Returns:
+        Score de similaridade (0.0 a 1.0)
+    """
+    manager = get_embeddings_manager()
+    return manager.calculate_similarity(text1, text2)
+
+# ============================================================================
+# TESTE
+# ============================================================================
+
+if __name__ == "__main__":
+    print("=" * 80)
+    print("🧪 TESTE DO EMBEDDINGS MANAGER")
+    print("=" * 80)
+    
+    # Testar singleton
+    print("\n1. Testando singleton...")
+    manager1 = get_embeddings_manager()
+    manager2 = get_embeddings_manager()
+    
+    if manager1 is manager2:
+        print("✓ Singleton funcionando (mesma instância)")
+    else:
+        print("❌ Erro: instâncias diferentes")
+    
+    # Testar embedding
+    print("\n2. Testando embedding de query...")
+    text = "Quais são os benefícios da proteína?"
+    embedding = manager1.embed_query(text)
+    print(f"✓ Embedding gerado: dimensão {len(embedding)}")
+    
+    # Testar similaridade
+    print("\n3. Testando similaridade...")
+    text1 = "Quais são os benefícios da proteína?"
+    text2 = "Benefícios das proteínas para a saúde"
+    text3 = "Como fazer um bolo de chocolate?"
+    
+    sim1 = manager1.calculate_similarity(text1, text2)
+    sim2 = manager1.calculate_similarity(text1, text3)
+    
+    print(f"Similaridade (texto1 vs texto2): {sim1:.2%}")
+    print(f"Similaridade (texto1 vs texto3): {sim2:.2%}")
+    
+    if sim1 > sim2:
+        print("✓ Similaridade funcionando corretamente")
+    
+    # Informações do modelo
+    print("\n4. Informações do modelo:")
+    info = manager1.get_model_info()
+    for key, value in info.items():
+        print(f"   {key}: {value}")
+    
+    print("\n" + "=" * 80)
+    print("✅ TESTE CONCLUÍDO")
+    print("=" * 80)

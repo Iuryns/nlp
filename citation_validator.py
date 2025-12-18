@@ -117,9 +117,9 @@ class CitationValidator:
         # - Penalização por sentenças sem citação e citações inválidas
         grounding_score = citation_coverage
         if invalid_citations:
-            grounding_score *= 0.7  # Penalidade de 30%
+            grounding_score *= 0.6  # Penalidade de 40%
         if uncited_sentences > self.max_uncited:
-            grounding_score *= 0.8  # Penalidade de 20%
+            grounding_score *= 0.7  # Penalidade de 30%
         
         # 6. Determinar se é válido
         is_valid = (

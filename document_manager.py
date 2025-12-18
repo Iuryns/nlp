@@ -1,26 +1,28 @@
 # document_manager.py
 """
-Módulo de Gerenciamento de Documentos para RAG Grounded-Only
-Integrado com sistema de curadoria científica
-Versão TCC: 3.2 - Sanitização de metadados para Chroma
+Gerenciador de Documentos com Curadoria Integrada
+Versão TCC: 3.0 - Otimizado e Com Validação Robusta
 """
 
-import os
 import logging
-import time
-import gc
-import json
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Dict, Optional
 from datetime import datetime
+import gc
 
-from langchain_community.document_loaders import PyPDFLoader, TextLoader, DirectoryLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_community.document_loaders import PyPDFDirectoryLoader, PyPDFLoader
+try:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+except ImportError:
+    from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_community.vectorstores import Chroma
-from langchain_core.documents import Document
+try:
+    from langchain_core.documents import Document
+except ImportError:
+    from langchain.schema import Document
 
 import config
-from embeddings_manager import get_embeddings
+from embeddings_manager import get_embeddings_manager
 from document_curator import get_document_curator
 
 logging.basicConfig(level=logging.INFO)
@@ -28,396 +30,321 @@ logger = logging.getLogger(__name__)
 
 class DocumentManager:
     """
-    Gerenciador de documentos com curadoria científica
+    Gerenciador de documentos com curadoria e vector store
     
-    Responsabilidades:
-    - Carregar APENAS documentos aprovados na lista de curadoria
-    - Enriquecer chunks com metadados de evidência científica
-    - Criar e gerenciar vector store com hierarquia de autoridade
-    - Garantir rastreabilidade completa do corpus
+    Funcionalidades:
+    - Carregamento apenas de documentos curados
+    - Chunking inteligente
+    - Metadados enriquecidos
+    - Vector store persistente
+    - Validação de qualidade
     """
     
-    def __init__(self, api_key: str, vectorstore_path: str = "./vectorstore"):
-        """
-        Inicializa gerenciador de documentos
+    def __init__(self):
+        """Inicializa gerenciador de documentos"""
+        logger.info("🚀 Inicializando DocumentManager (modo curado)...")
         
-        Args:
-            api_key: Chave da API Gemini
-            vectorstore_path: Caminho para salvar o vector store
-        """
-        self.api_key = api_key
-        self.vectorstore_path = vectorstore_path
+        # Obter embeddings do singleton
+        embeddings_manager = get_embeddings_manager()
+        self.embeddings = embeddings_manager.get_langchain_embeddings()
+        logger.info("✓ Embeddings obtidos do manager singleton")
+        
         self.vectorstore = None
-        self.documents_metadata = []
-        
-        # 🆕 Integração com curador
         self.curator = get_document_curator()
-        
-        # Criar diretório se não existir
-        Path(self.vectorstore_path).mkdir(parents=True, exist_ok=True)
-        
-        # Usar singleton de embeddings
-        try:
-            self.embeddings = get_embeddings()
-            logger.info("✓ Embeddings obtidos do manager singleton")
-        except Exception as e:
-            logger.error(f"❌ Erro ao obter embeddings: {e}")
-            raise
         
         logger.info("✓ DocumentManager inicializado (modo curado)")
     
+    def _get_evidence_info(self, evidence_level: str) -> Dict[str, any]:
+        """
+        Retorna informações sobre o nível de evidência
+        
+        Args:
+            evidence_level: Nível (A, B, C, D)
+        
+        Returns:
+            Dict com score e nome
+        """
+        evidence_map = {
+            'A': {'score': 1.0, 'name': 'Diretriz Oficial'},
+            'B': {'score': 0.8, 'name': 'Literatura Acadêmica'},
+            'C': {'score': 0.6, 'name': 'Trabalho Científico'},
+            'D': {'score': 0.4, 'name': 'Material Educativo'}
+        }
+        
+        return evidence_map.get(evidence_level, {'score': 0.4, 'name': 'Desconhecido'})
+    
     def load_documents_from_directory(
-        self, 
-        directory: str, 
+        self,
+        directory: str,
         validate_curation: bool = True
     ) -> List[Document]:
         """
-        Carrega APENAS documentos curados e aprovados
+        Carrega apenas documentos aprovados na curadoria
         
         Args:
-            directory: Caminho do diretório com documentos
-            validate_curation: Se True, valida contra lista curada (padrão: True)
+            directory: Diretório contendo os PDFs
+            validate_curation: Se True, valida curadoria
         
         Returns:
-            Lista de documentos carregados com metadata enriquecida
+            Lista de documentos carregados
         """
         logger.info(f"📂 Carregando documentos curados de: {directory}")
-        documents = []
         
-        # Validar diretório
-        if not os.path.exists(directory):
-            logger.error(f"❌ Diretório não encontrado: {directory}")
-            return documents
+        # Obter lista de documentos aprovados
+        approved_files = self.curator.get_approved_files()
         
-        # 🆕 Obter lista de arquivos aprovados
-        if validate_curation:
-            approved_files = self.curator.get_approved_files()
-            
-            if not approved_files:
-                logger.warning("⚠️ Nenhum documento curado encontrado!")
-                logger.info("💡 Execute: python scripts/auto_curate.py --mode ASSISTED")
-                return documents
-            
-            logger.info(f"📋 {len(approved_files)} documentos aprovados na lista de curadoria")
-        
-        # Carregar PDFs
-        try:
-            pdf_loader = DirectoryLoader(
-                directory,
-                glob="**/*.pdf",
-                loader_cls=PyPDFLoader,
-                show_progress=True,
-                use_multithreading=True
-            )
-            
-            all_pdfs = pdf_loader.load()
-            
-            # 🆕 Filtrar apenas aprovados e enriquecer metadata
-            if validate_curation:
-                approved_pdfs = []
-                skipped_count = 0
-                
-                for doc in all_pdfs:
-                    filename = os.path.basename(doc.metadata.get('source', ''))
-                    
-                    if self.curator.is_approved(filename):
-                        # 🆕 Enriquecer com metadata de curadoria
-                        curated_metadata = self.curator.get_metadata(filename)
-                        
-                        if curated_metadata:
-                            doc.metadata.update(curated_metadata)
-                            approved_pdfs.append(doc)
-                            
-                            logger.info(
-                                f"  ✓ {filename} "
-                                f"(Evidência: {curated_metadata['evidence_level']}, "
-                                f"Score: {curated_metadata['evidence_score']:.1f})"
-                            )
-                    else:
-                        skipped_count += 1
-                        logger.warning(f"  ⚠️ {filename} NÃO está na lista curada - IGNORADO")
-                
-                documents.extend(approved_pdfs)
-                
-                logger.info(f"✓ {len(approved_pdfs)}/{len(all_pdfs)} PDFs aprovados carregados")
-                
-                if skipped_count > 0:
-                    logger.warning(f"⚠️ {skipped_count} PDFs ignorados (não curados)")
-                    logger.info(f"💡 Para curá-los: python scripts/auto_curate.py")
-            else:
-                # Modo sem validação (não recomendado para TCC)
-                documents.extend(all_pdfs)
-                logger.warning(f"⚠️ {len(all_pdfs)} documentos carregados SEM validação de curadoria")
-                logger.warning("⚠️ ESTE MODO NÃO É RECOMENDADO PARA TCC!")
-        
-        except Exception as e:
-            logger.error(f"❌ Erro ao carregar PDFs: {e}")
-            import traceback
-            traceback.print_exc()
-        
-        # Adicionar metadata de carregamento
-        for doc in documents:
-            if 'load_timestamp' not in doc.metadata:
-                doc.metadata['load_timestamp'] = datetime.now().isoformat()
-        
-        logger.info(f"📊 Total de documentos curados carregados: {len(documents)}")
-        
-        if len(documents) == 0:
+        if not approved_files:
             logger.error("❌ NENHUM documento curado encontrado!")
             logger.info("💡 Verifique o arquivo curated_sources.json")
             logger.info("💡 Execute: python scripts/auto_curate.py")
+            return []
+        
+        logger.info(f"📋 {len(approved_files)} documentos aprovados na lista de curadoria")
+        
+        documents = []
+        doc_path = Path(directory)
+        
+        # Carregar cada PDF aprovado
+        for i, filename in enumerate(approved_files, 1):
+            pdf_path = doc_path / filename
+            
+            if not pdf_path.exists():
+                logger.warning(f"⚠️ Arquivo não encontrado: {filename}")
+                continue
+            
+            try:
+                # Carregar PDF
+                loader = PyPDFLoader(str(pdf_path))
+                pdf_docs = loader.load()
+                
+                # Obter metadados da curadoria
+                metadata = self.curator.get_metadata(filename)
+                
+                # Enriquecer metadados de cada página
+                for doc in pdf_docs:
+                    # Mesclar metadados da curadoria com metadados do PDF
+                    doc.metadata.update({
+                        'filename': filename,
+                        'title': metadata.get('title', filename),
+                        'author': metadata.get('author', 'Desconhecido'),
+                        'year': metadata.get('year', 'N/A'),
+                        'evidence_level': metadata.get('evidence_level', 'D'),
+                        'area': metadata.get('area', 'nutrição_geral'),
+                        'source_type': metadata.get('source_type', 'book'),
+                        'language': metadata.get('language', 'pt'),
+                        'authority': metadata.get('authority', 'N/A'),
+                        'load_timestamp': datetime.now().isoformat()
+                    })
+                    
+                    # Adicionar metadados opcionais se existirem
+                    for optional_key in ['isbn', 'doi', 'publisher', 'edition', 'keywords']:
+                        if optional_key in metadata:
+                            doc.metadata[optional_key] = metadata[optional_key]
+                
+                documents.extend(pdf_docs)
+                
+                # Log de progresso
+                evidence = metadata.get('evidence_level', 'D')
+                score = metadata.get('evidence_score', 0.4)
+                logger.info(f"  ✓ {filename} (Evidência: {evidence}, Score: {score})")
+            
+            except Exception as e:
+                logger.error(f"❌ Erro ao carregar {filename}: {e}")
+                continue
+        
+        if validate_curation:
+            logger.info(f"✓ {len(documents)}/{len(approved_files)} PDFs aprovados carregados")
+        
+        logger.info(f"📊 Total de documentos curados carregados: {len(documents)}")
         
         return documents
     
     def process_documents(self, documents: List[Document]) -> List[Document]:
         """
-        Processa documentos em chunks com metadata científica preservada
+        Processa documentos: chunking e enriquecimento de metadados
         
         Args:
-            documents: Lista de documentos para processar
+            documents: Lista de documentos
         
         Returns:
-            Lista de documentos processados (chunks) com metadata enriquecida
+            Lista de chunks processados
         """
-        if not documents:
-            logger.warning("⚠️ Nenhum documento para processar")
-            return []
-        
         logger.info(f"⚙️ Processando {len(documents)} documentos curados...")
         
-        # 🆕 Text splitter otimizado para grounding
+        # Text splitter
         text_splitter = RecursiveCharacterTextSplitter(
             chunk_size=config.CHUNK_SIZE,
             chunk_overlap=config.CHUNK_OVERLAP,
             length_function=len,
-            separators=["\n\n", "\n", ". ", " ", ""],  # Prioriza quebras semânticas
-            is_separator_regex=False
+            separators=["\n\n", "\n", ". ", " ", ""]
         )
         
-        try:
-            # Split em chunks
-            processed_docs = text_splitter.split_documents(documents)
-            
-            # 🆕 Enriquecer cada chunk com metadata adicional
-            for i, doc in enumerate(processed_docs):
-                # Metadata básico do chunk
-                doc.metadata['chunk_id'] = i
-                doc.metadata['chunk_size'] = len(doc.page_content)
-                
-                # 🆕 Calcular score de evidência baseado no tipo de fonte
-                evidence_level = doc.metadata.get('evidence_level', 'D')
-                evidence_info = config.EVIDENCE_LEVELS.get(
-                    evidence_level, 
-                    {'score': 0.4, 'name': 'Desconhecido'}
-                )
-                
-                doc.metadata['evidence_score'] = evidence_info['score']
-                doc.metadata['evidence_name'] = evidence_info['name']
-            
-            logger.info(f"✓ {len(processed_docs)} chunks criados")
-            
-            # Estatísticas
-            avg_chunk_size = sum(len(d.page_content) for d in processed_docs) / len(processed_docs)
-            logger.info(f"📊 Tamanho médio dos chunks: {avg_chunk_size:.0f} caracteres")
-            
-            # 🆕 Relatório de distribuição por nível de evidência
-            evidence_dist = {}
-            for doc in processed_docs:
-                level = doc.metadata.get('evidence_level', 'Unknown')
-                evidence_dist[level] = evidence_dist.get(level, 0) + 1
-            
-            logger.info("📊 Distribuição por nível de evidência:")
-            for level in sorted(evidence_dist.keys()):
-                count = evidence_dist[level]
-                percentage = (count / len(processed_docs)) * 100
-                level_name = config.EVIDENCE_LEVELS.get(level, {}).get('name', 'Desconhecido')
-                logger.info(f"   Nível {level} ({level_name}): {count} chunks ({percentage:.1f}%)")
-            
-            return processed_docs
+        # Split documents
+        chunks = text_splitter.split_documents(documents)
         
-        except Exception as e:
-            logger.error(f"❌ Erro ao processar documentos: {e}")
-            import traceback
-            traceback.print_exc()
-            raise
+        # Enriquecer metadados de cada chunk
+        for i, doc in enumerate(chunks):
+            # Adicionar informações de evidência
+            evidence_level = doc.metadata.get('evidence_level', 'D')
+            evidence_info = self._get_evidence_info(evidence_level)
+            
+            # Verificar tipo de evidence_info (correção do bug)
+            if isinstance(evidence_info, dict):
+                doc.metadata['evidence_score'] = evidence_info.get('score', 0.4)
+                doc.metadata['evidence_name'] = evidence_info.get('name', 'Desconhecido')
+            elif isinstance(evidence_info, (int, float)):
+                # Compatibilidade com versões antigas
+                doc.metadata['evidence_score'] = float(evidence_info)
+                doc.metadata['evidence_name'] = f'Nível {evidence_level}'
+            else:
+                # Fallback
+                doc.metadata['evidence_score'] = 0.4
+                doc.metadata['evidence_name'] = 'Desconhecido'
+            
+            # Adicionar ID do chunk
+            doc.metadata['chunk_id'] = i
+            doc.metadata['chunk_size'] = len(doc.page_content)
+        
+        logger.info(f"✓ {len(chunks)} chunks processados")
+        
+        return chunks
     
-    def _sanitize_metadata(self, documents: List[Document]) -> List[Document]:
+    def create_vectorstore(
+        self,
+        documents: List[Document],
+        persist_directory: str = None
+    ) -> Chroma:
         """
-        🆕 Sanitiza metadados para compatibilidade com Chroma
-        
-        Chroma aceita apenas: str, int, float, bool ou None
-        Remove/converte: listas, dicts, objetos complexos
+        Cria vector store a partir dos documentos
         
         Args:
-            documents: Lista de documentos com metadados
-        
-        Returns:
-            Lista de documentos com metadados sanitizados
-        """
-        sanitized_docs = []
-        complex_fields_found = set()
-        
-        for doc in documents:
-            # Criar cópia dos metadados
-            sanitized_metadata = {}
-            
-            for key, value in doc.metadata.items():
-                # 🔥 REGRA 1: Converter listas em strings separadas por vírgula
-                if isinstance(value, list):
-                    sanitized_metadata[key] = ', '.join(str(v) for v in value)
-                    complex_fields_found.add(f"{key} (list)")
-                
-                # 🔥 REGRA 2: Converter dicts em JSON string
-                elif isinstance(value, dict):
-                    sanitized_metadata[key] = json.dumps(value, ensure_ascii=False)
-                    complex_fields_found.add(f"{key} (dict)")
-                
-                # 🔥 REGRA 3: Manter tipos aceitos (str, int, float, bool, None)
-                elif isinstance(value, (str, int, float, bool, type(None))):
-                    sanitized_metadata[key] = value
-                
-                # 🔥 REGRA 4: Converter outros tipos para string
-                else:
-                    try:
-                        sanitized_metadata[key] = str(value)
-                        complex_fields_found.add(f"{key} ({type(value).__name__})")
-                    except:
-                        logger.warning(f"⚠️ Ignorando metadata '{key}' (tipo não suportado: {type(value)})")
-            
-            # Criar novo documento com metadata sanitizada
-            sanitized_doc = Document(
-                page_content=doc.page_content,
-                metadata=sanitized_metadata
-            )
-            
-            sanitized_docs.append(sanitized_doc)
-        
-        # Log de campos convertidos
-        if complex_fields_found:
-            logger.info(f"🧹 Campos complexos convertidos para strings:")
-            for field in sorted(complex_fields_found):
-                logger.info(f"   • {field}")
-        
-        logger.info(f"✓ {len(sanitized_docs)} documentos sanitizados para Chroma")
-        
-        return sanitized_docs
-    
-    def create_vectorstore(self, documents: List[Document]) -> Chroma:
-        """
-        Cria vector store com documentos curados
-        
-        Args:
-            documents: Lista de documentos (chunks) para indexar
+            documents: Lista de documentos processados
+            persist_directory: Diretório para persistência
         
         Returns:
             Vector store criado
         """
         if not documents:
-            logger.error("❌ Nenhum documento para criar vector store")
-            raise ValueError("Lista de documentos vazia")
+            logger.error("❌ Nenhum documento para indexar")
+            return None
         
-        logger.info(f"🔨 Criando vector store com {len(documents)} chunks curados...")
+        persist_dir = persist_directory or config.VECTORSTORE_PATH
+        
+        logger.info(f"💾 Criando vector store com {len(documents)} chunks...")
+        logger.info(f"   Diretório: {persist_dir}")
         
         try:
-            # 🆕 SANITIZAR METADADOS ANTES DE INSERIR NO CHROMA
-            sanitized_documents = self._sanitize_metadata(documents)
-            
-            # Criar vector store com documentos sanitizados
+            # Criar vector store
             vectorstore = Chroma.from_documents(
-                documents=sanitized_documents,  # 🔥 Usar documentos sanitizados
+                documents=documents,
                 embedding=self.embeddings,
-                persist_directory=self.vectorstore_path,
-                collection_name="nutrition_docs_curated"
+                persist_directory=persist_dir
             )
             
             self.vectorstore = vectorstore
             
-            logger.info("✓ Vector store curado criado com sucesso")
-            logger.info(f"💾 Salvo em: {self.vectorstore_path}")
+            logger.info("✓ Vector store criado com sucesso!")
             
-            # Verificar estatísticas
-            stats = self.get_document_stats()
-            logger.info(f"📊 {stats['total_chunks']} chunks indexados no vector store")
+            # Verificar contagem
+            collection = vectorstore._collection
+            count = collection.count()
+            logger.info(f"✓ {count} chunks indexados")
             
             return vectorstore
         
         except Exception as e:
             logger.error(f"❌ Erro ao criar vector store: {e}")
-            import traceback
-            traceback.print_exc()
             raise
     
-    def load_vectorstore(self) -> Optional[Chroma]:
+    def load_vectorstore(
+        self,
+        persist_directory: str = None
+    ) -> Optional[Chroma]:
         """
         Carrega vector store existente
         
-        Returns:
-            Vector store carregado ou None se não existir
-        """
-        vectorstore_path = Path(self.vectorstore_path)
+        Args:
+            persist_directory: Diretório do vector store
         
-        if not vectorstore_path.exists():
-            logger.warning(f"⚠️ Vector store não encontrado em: {self.vectorstore_path}")
+        Returns:
+            Vector store carregado ou None
+        """
+        persist_dir = persist_directory or config.VECTORSTORE_PATH
+        
+        # Verificar se existe
+        if not Path(persist_dir).exists():
+            logger.warning(f"⚠️ Vector store não encontrado em: {persist_dir}")
             return None
         
+        logger.info(f"📂 Carregando vector store de: {persist_dir}")
+        
         try:
-            logger.info(f"📂 Carregando vector store de: {self.vectorstore_path}")
-            
             vectorstore = Chroma(
-                persist_directory=self.vectorstore_path,
-                embedding_function=self.embeddings,
-                collection_name="nutrition_docs_curated"
+                persist_directory=persist_dir,
+                embedding_function=self.embeddings
             )
             
             self.vectorstore = vectorstore
             
-            # Verificar estatísticas
-            stats = self.get_document_stats()
-            logger.info(f"✓ Vector store carregado com sucesso")
-            logger.info(f"📊 {stats['total_chunks']} chunks disponíveis")
+            logger.info("✓ Vector store carregado com sucesso")
+            
+            # Contar chunks
+            try:
+                collection = vectorstore._collection
+                count = collection.count()
+                logger.info(f"📊 {count} chunks disponíveis")
+            except:
+                logger.warning("⚠️ Não foi possível contar chunks")
             
             return vectorstore
         
         except Exception as e:
-            logger.warning(f"⚠️ Não foi possível carregar vector store: {e}")
+            logger.error(f"❌ Erro ao carregar vector store: {e}")
             return None
     
-    def add_documents(self, documents: List[Document]) -> None:
+    def search_similar_documents(
+        self,
+        query: str,
+        k: int = 5,
+        filter_dict: Dict = None
+    ) -> List[Document]:
         """
-        Adiciona novos documentos ao vector store existente
+        Busca documentos similares
         
         Args:
-            documents: Lista de documentos para adicionar
+            query: Query de busca
+            k: Número de resultados
+            filter_dict: Filtros de metadados
+        
+        Returns:
+            Lista de documentos similares
         """
-        if self.vectorstore is None:
-            logger.error("❌ Vector store não inicializado")
-            raise ValueError("Vector store não inicializado. Use create_vectorstore() primeiro.")
+        if not self.vectorstore:
+            self.vectorstore = self.load_vectorstore()
         
-        if not documents:
-            logger.warning("⚠️ Nenhum documento para adicionar")
-            return
-        
-        logger.info(f"➕ Adicionando {len(documents)} novos documentos...")
+        if not self.vectorstore:
+            logger.error("❌ Vector store não disponível")
+            return []
         
         try:
-            # Processar documentos
-            processed_docs = self.process_documents(documents)
+            if filter_dict:
+                results = self.vectorstore.similarity_search(
+                    query,
+                    k=k,
+                    filter=filter_dict
+                )
+            else:
+                results = self.vectorstore.similarity_search(query, k=k)
             
-            # 🆕 SANITIZAR antes de adicionar
-            sanitized_docs = self._sanitize_metadata(processed_docs)
-            
-            # Adicionar ao vector store
-            self.vectorstore.add_documents(sanitized_docs)
-            
-            logger.info(f"✓ {len(sanitized_docs)} novos chunks adicionados ao vector store")
+            return results
         
         except Exception as e:
-            logger.error(f"❌ Erro ao adicionar documentos: {e}")
-            raise
+            logger.error(f"❌ Erro na busca: {e}")
+            return []
     
-    def get_retriever(self, k: int = config.TOP_K_RESULTS):
+    def get_retriever(self, k: int = config.TOP_K_DOCUMENTS):
         """
-        Retorna retriever configurado para busca
+        Retorna retriever do vector store
         
         Args:
             k: Número de documentos a recuperar
@@ -425,325 +352,181 @@ class DocumentManager:
         Returns:
             Retriever configurado
         """
-        if self.vectorstore is None:
-            logger.error("❌ Vector store não inicializado")
+        if not self.vectorstore:
+            self.vectorstore = self.load_vectorstore()
+        
+        if not self.vectorstore:
+            logger.error("❌ Vector store não disponível")
             return None
         
         return self.vectorstore.as_retriever(
-            search_type="similarity",
             search_kwargs={"k": k}
         )
     
-    def search_documents(self, query: str, k: int = 5) -> List[tuple]:
+    def get_stats(self) -> Dict:
         """
-        Busca documentos similares à query
-        
-        Args:
-            query: Texto de busca
-            k: Número de resultados
+        Retorna estatísticas do vector store
         
         Returns:
-            Lista de tuplas (documento, score)
+            Dict com estatísticas
         """
-        if self.vectorstore is None:
-            logger.error("❌ Vector store não inicializado")
-            return []
+        if not self.vectorstore:
+            self.vectorstore = self.load_vectorstore()
         
-        try:
-            results = self.vectorstore.similarity_search_with_score(query, k=k)
-            logger.info(f"🔍 {len(results)} resultados para: '{query[:50]}...'")
-            return results
-        
-        except Exception as e:
-            logger.error(f"❌ Erro ao buscar documentos: {e}")
-            return []
-    
-    def get_document_stats(self) -> dict:
-        """
-        Retorna estatísticas sobre os documentos indexados
-        
-        Returns:
-            Dicionário com estatísticas
-        """
-        if self.vectorstore is None:
-            return {
-                "total_chunks": 0,
-                "collections": 0,
-                "status": "Nenhum documento indexado",
-                "vectorstore_path": self.vectorstore_path
-            }
+        if not self.vectorstore:
+            return {"error": "Vector store não disponível"}
         
         try:
             collection = self.vectorstore._collection
-            total_docs = collection.count()
+            count = collection.count()
+            
+            # Estatísticas por nível de evidência
+            evidence_stats = {}
+            for level in ['A', 'B', 'C', 'D']:
+                results = self.vectorstore.get(
+                    where={"evidence_level": level},
+                    limit=10000
+                )
+                evidence_stats[level] = len(results['ids']) if results else 0
             
             return {
-                "total_chunks": total_docs,
-                "collections": 1,
-                "status": f"{total_docs} chunks curados indexados",
-                "vectorstore_path": self.vectorstore_path,
-                "collection_name": "nutrition_docs_curated"
+                'total_chunks': count,
+                'by_evidence_level': evidence_stats,
+                'vectorstore_path': config.VECTORSTORE_PATH
             }
         
         except Exception as e:
             logger.error(f"❌ Erro ao obter estatísticas: {e}")
-            return {
-                "status": "Erro ao contar documentos", 
-                "error": str(e)
-            }
+            return {"error": str(e)}
     
-    def delete_vectorstore(self) -> bool:
+    def delete_vectorstore(self, persist_directory: str = None):
         """
-        Deleta o vector store (útil para reindexação)
+        Deleta vector store
         
-        🆕 CORREÇÃO: Fecha conexão antes de deletar para evitar WinError 32
-        
-        Returns:
-            True se deletado com sucesso
+        Args:
+            persist_directory: Diretório do vector store
         """
+        persist_dir = persist_directory or config.VECTORSTORE_PATH
+        
+        import shutil
+        
         try:
-            import shutil
+            if Path(persist_dir).exists():
+                shutil.rmtree(persist_dir)
+                logger.info(f"✓ Vector store deletado: {persist_dir}")
+            else:
+                logger.info(f"ℹ️ Vector store não existe: {persist_dir}")
             
-            # 🆕 PASSO 1: Fechar conexão com vector store
-            if self.vectorstore is not None:
-                try:
-                    logger.info("🔌 Fechando conexão com vector store...")
-                    
-                    # Limpar referência
-                    self.vectorstore = None
-                    
-                    # Forçar garbage collection
-                    gc.collect()
-                    
-                    # Aguardar release (Windows pode demorar)
-                    time.sleep(1)
-                    
-                    logger.info("✓ Conexão fechada")
-                
-                except Exception as e:
-                    logger.warning(f"⚠️ Erro ao fechar conexão: {e}")
-            
-            # 🆕 PASSO 2: Verificar se path existe
-            if not os.path.exists(self.vectorstore_path):
-                logger.warning(f"⚠️ Vector store não encontrado: {self.vectorstore_path}")
-                return False
-            
-            # 🆕 PASSO 3: Tentar deletar com retry
-            logger.info(f"🗑️ Deletando: {self.vectorstore_path}")
-            
-            max_attempts = 5
-            for attempt in range(max_attempts):
-                try:
-                    shutil.rmtree(self.vectorstore_path)
-                    logger.info(f"✓ Vector store deletado com sucesso")
-                    return True
-                
-                except PermissionError as pe:
-                    if attempt < max_attempts - 1:
-                        wait_time = 2 * (attempt + 1)  # Backoff progressivo
-                        logger.warning(
-                            f"⏳ Arquivo em uso, aguardando {wait_time}s... "
-                            f"(tentativa {attempt + 1}/{max_attempts})"
-                        )
-                        time.sleep(wait_time)
-                        gc.collect()  # Tentar liberar memória novamente
-                    else:
-                        raise
-                
-                except Exception as e:
-                    logger.error(f"❌ Erro inesperado: {e}")
-                    raise
-            
-            return False
+            self.vectorstore = None
+            gc.collect()
         
         except Exception as e:
             logger.error(f"❌ Erro ao deletar vector store: {e}")
-            logger.info("💡 Soluções:")
-            logger.info("   1. Feche todos os processos Python em execução")
-            logger.info("   2. Feche o Streamlit se estiver rodando")
-            logger.info("   3. Aguarde alguns segundos e tente novamente")
-            logger.info("   4. Reinicie o terminal se necessário")
-            return False
-    
-    def get_collection_info(self) -> dict:
-        """
-        Retorna informações detalhadas sobre a coleção
-        
-        Returns:
-            Dicionário com informações da coleção
-        """
-        if self.vectorstore is None:
-            return {"error": "Vector store não inicializado"}
-        
-        try:
-            collection = self.vectorstore._collection
-            
-            return {
-                "name": collection.name,
-                "count": collection.count(),
-                "metadata": collection.metadata if hasattr(collection, 'metadata') else None
-            }
-        
-        except Exception as e:
-            logger.error(f"❌ Erro ao obter informações da coleção: {e}")
-            return {"error": str(e)}
 
 # ============================================================================
-# FUNÇÕES AUXILIARES
+# SINGLETON GLOBAL
 # ============================================================================
+
+_document_manager_instance = None
 
 def initialize_document_manager() -> DocumentManager:
     """
-    Inicializa gerenciador de documentos com configurações padrão
+    Inicializa e retorna instância singleton do DocumentManager
     
     Returns:
-        DocumentManager inicializado
+        Instância única do DocumentManager
     """
-    logger.info("🚀 Inicializando DocumentManager (modo curado)...")
+    global _document_manager_instance
     
-    # Validar configuração
-    if not config.GEMINI_API_KEY:
-        logger.error("❌ GEMINI_API_KEY não configurada")
-        raise ValueError("GEMINI_API_KEY não encontrada no arquivo .env")
+    if _document_manager_instance is None:
+        _document_manager_instance = DocumentManager()
     
-    # Criar gerenciador
-    manager = DocumentManager(
-        api_key=config.GEMINI_API_KEY,
-        vectorstore_path=config.VECTORSTORE_PATH
-    )
-    
-    # Tentar carregar vector store existente
-    vectorstore_path = Path(config.VECTORSTORE_PATH)
-    if vectorstore_path.exists():
-        logger.info("📂 Vector store existente encontrado")
-        manager.load_vectorstore()
-    else:
-        logger.info("📁 Nenhum vector store encontrado (primeira execução)")
-    
-    return manager
+    return _document_manager_instance
 
-def reindex_documents(force: bool = False) -> bool:
+def get_document_manager() -> DocumentManager:
     """
-    Reindexar documentos curados
-    
-    Args:
-        force: Se True, deleta vector store existente antes de reindexar
+    Retorna instância do DocumentManager
     
     Returns:
-        True se reindexação bem-sucedida
+        DocumentManager
     """
-    try:
-        logger.info("🔄 Iniciando reindexação de documentos curados...")
-        
-        # Inicializar gerenciador
-        manager = initialize_document_manager()
-        
-        # Deletar vector store se force=True
-        if force and manager.vectorstore is not None:
-            logger.info("🗑️ Deletando vector store existente...")
-            
-            if not manager.delete_vectorstore():
-                logger.error("❌ Falha ao deletar vector store")
-                logger.info("💡 Tente fechar todos os processos Python e execute novamente")
-                return False
-            
-            # Aguardar para garantir que arquivo foi liberado
-            logger.info("⏳ Aguardando 2 segundos...")
-            time.sleep(2)
-        
-        # Carregar documentos curados
-        doc_path = Path(config.DOCUMENTS_PATH)
-        if not doc_path.exists():
-            logger.error(f"❌ Diretório não encontrado: {doc_path}")
-            return False
-        
-        logger.info(f"📂 Carregando documentos de: {doc_path}")
-        
-        documents = manager.load_documents_from_directory(
-            str(doc_path), 
-            validate_curation=True  # Validação obrigatória
-        )
-        
-        if not documents:
-            logger.error("❌ Nenhum documento curado encontrado!")
-            logger.info("💡 Adicione documentos à lista de curadoria primeiro:")
-            logger.info("   python scripts/auto_curate.py --mode ASSISTED")
-            return False
-        
-        logger.info(f"✓ {len(documents)} documentos carregados")
-        
-        # Processar documentos
-        logger.info("⚙️ Processando documentos em chunks...")
-        processed_docs = manager.process_documents(documents)
-        
-        if not processed_docs:
-            logger.error("❌ Nenhum chunk criado!")
-            return False
-        
-        logger.info(f"✓ {len(processed_docs)} chunks criados")
-        
-        # Criar vector store
-        logger.info("💾 Criando vector store...")
-        manager.create_vectorstore(processed_docs)
-        
-        # Verificar resultado
-        stats = manager.get_document_stats()
-        
-        logger.info("=" * 80)
-        logger.info("✅ REINDEXAÇÃO CONCLUÍDA COM SUCESSO!")
-        logger.info("=" * 80)
-        logger.info(f"📊 Estatísticas:")
-        logger.info(f"   • Documentos processados: {len(documents)}")
-        logger.info(f"   • Chunks indexados: {stats['total_chunks']}")
-        logger.info(f"   • Vector store: {stats['vectorstore_path']}")
-        logger.info("=" * 80)
-        
-        return True
-    
-    except Exception as e:
-        logger.error(f"❌ Erro durante reindexação: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
+    return initialize_document_manager()
 
 # ============================================================================
-# TESTE STANDALONE
+# FUNÇÕES DE CONVENIÊNCIA
+# ============================================================================
+
+def load_curated_documents(directory: str = None) -> List[Document]:
+    """
+    Função de conveniência para carregar documentos curados
+    
+    Args:
+        directory: Diretório dos PDFs
+    
+    Returns:
+        Lista de documentos
+    """
+    doc_manager = get_document_manager()
+    directory = directory or config.DOCUMENTS_PATH
+    return doc_manager.load_documents_from_directory(directory)
+
+def create_or_load_vectorstore() -> Optional[Chroma]:
+    """
+    Função de conveniência para criar ou carregar vectorstore
+    
+    Returns:
+        Vectorstore
+    """
+    doc_manager = get_document_manager()
+    
+    # Tentar carregar existente
+    vectorstore = doc_manager.load_vectorstore()
+    
+    if vectorstore:
+        return vectorstore
+    
+    # Se não existir, criar novo
+    logger.info("ℹ️ Vector store não encontrado. Criando novo...")
+    documents = load_curated_documents()
+    
+    if not documents:
+        logger.error("❌ Nenhum documento para indexar")
+        return None
+    
+    processed_docs = doc_manager.process_documents(documents)
+    vectorstore = doc_manager.create_vectorstore(processed_docs)
+    
+    return vectorstore
+
+# ============================================================================
+# TESTE
 # ============================================================================
 
 if __name__ == "__main__":
-    """
-    Teste standalone do DocumentManager
-    """
     print("=" * 80)
-    print("🧪 TESTE DO DOCUMENT MANAGER (MODO CURADO)")
+    print("🧪 TESTE DO DOCUMENT MANAGER")
     print("=" * 80)
     
-    try:
-        # Inicializar
-        manager = initialize_document_manager()
-        
-        # Verificar estatísticas
-        stats = manager.get_document_stats()
-        print(f"\n📊 Estatísticas: {stats}")
-        
-        # Testar busca (se houver documentos)
-        if stats['total_chunks'] > 0:
-            print("\n🔍 Testando busca...")
-            results = manager.search_documents("alimentação saudável", k=3)
-            print(f"  Encontrados {len(results)} resultados")
-            
-            if results:
-                print("\n📄 Primeiro resultado:")
-                doc, score = results[0]
-                print(f"  Score: {score:.4f}")
-                print(f"  Evidência: {doc.metadata.get('evidence_level', 'N/A')}")
-                print(f"  Fonte: {doc.metadata.get('title', 'N/A')}")
-                print(f"  Autoridade: {doc.metadata.get('authority', 'N/A')}")
-                print(f"  Conteúdo: {doc.page_content[:200]}...")
-        
-        print("\n✅ Teste concluído com sucesso!")
+    # Inicializar
+    doc_manager = initialize_document_manager()
     
-    except Exception as e:
-        print(f"\n❌ Erro no teste: {e}")
-        import traceback
-        traceback.print_exc()
+    # Carregar documentos curados
+    print("\n1. Carregando documentos curados...")
+    documents = doc_manager.load_documents_from_directory(config.DOCUMENTS_PATH)
+    print(f"✓ {len(documents)} documentos carregados")
+    
+    if documents:
+        # Processar
+        print("\n2. Processando documentos...")
+        processed = doc_manager.process_documents(documents)
+        print(f"✓ {len(processed)} chunks processados")
+        
+        # Estatísticas
+        print("\n3. Estatísticas:")
+        stats = doc_manager.get_stats()
+        for key, value in stats.items():
+            print(f"   {key}: {value}")
+    
+    print("\n" + "=" * 80)
+    print("✅ TESTE CONCLUÍDO")
+    print("=" * 80)
