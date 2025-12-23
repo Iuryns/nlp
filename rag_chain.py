@@ -104,7 +104,7 @@ class GroundedRAGChain:
         self,
         query: str,
         k: int = 3,
-        score_threshold: float = 0.7
+        score_threshold: float = 0.6
     ) -> List[Document]:
         """
         Recupera documentos relevantes do vector store

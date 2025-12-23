@@ -1,12 +1,14 @@
 # advanced_curator.py
 """
 Curadoria Avançada com Análise de IA
-Versão TCC: 1.0 - Melhora Automática de Metadados
+Versão TCC: 2.0 - CORRIGIDO - Usa métodos corretos do DocumentCurator
 """
 
 import logging
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Callable
+import json
+
 import google.generativeai as genai
 
 import config
@@ -16,9 +18,10 @@ from metadata_extractor import MetadataExtractor
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
 class AdvancedCurator:
     """
-    Curadoria avançada usando IA para melhorar metadados
+    Curadoria avançada usando IA para extrair e melhorar metadados
     """
     
     def __init__(self):
@@ -28,7 +31,7 @@ class AdvancedCurator:
         
         # Configurar Gemini
         genai.configure(api_key=config.GEMINI_API_KEY)
-        self.model = genai.GenerativeModel('gemini-2.5-flash')
+        self.model = genai.GenerativeModel('gemini-2.0-flash-exp')
         
         logger.info("🤖 AdvancedCurator inicializado")
     
@@ -41,19 +44,22 @@ class AdvancedCurator:
             extracted_metadata: Metadados já extraídos
         
         Returns:
-            Metadados melhorados
+            Metadados melhorados pela IA
         """
+        logger.info(f"🤖 Analisando {Path(pdf_path).name} com IA...")
+        
         # Criar prompt para análise
         prompt = f"""
 Analise os seguintes metadados extraídos de um documento científico sobre nutrição:
 
-Título: {extracted_metadata.get('title', 'Desconhecido')}
-Autor: {extracted_metadata.get('author', 'Desconhecido')}
-Ano: {extracted_metadata.get('year', 'Desconhecido')}
-Tipo: {extracted_metadata.get('document_type', 'unknown')}
-Idioma: {extracted_metadata.get('language', 'unknown')}
+**Metadados Extraídos:**
+- Título: {extracted_metadata.get('title', 'Desconhecido')}
+- Autor: {extracted_metadata.get('author', 'Desconhecido')}
+- Ano: {extracted_metadata.get('year', 'Desconhecido')}
+- Tipo: {extracted_metadata.get('document_type', 'unknown')}
+- Idioma: {extracted_metadata.get('language', 'unknown')}
 
-Tarefas:
+**Tarefas:**
 1. Corrija/melhore o TÍTULO se estiver incompleto ou mal formatado
 2. Corrija/melhore o AUTOR se estiver incompleto
 3. Infira o NÍVEL DE EVIDÊNCIA (A, B, C ou D):
@@ -63,19 +69,21 @@ Tarefas:
    - D: Outros documentos
 
 4. Infira a ÁREA TEMÁTICA principal:
-   - nutrição_esportiva
-   - nutrição_clínica
-   - educação_alimentar_nutricional
-   - nutrição_geral
+   - nutricao_esportiva
+   - nutricao_clinica
+   - educacao_alimentar_nutricional
+   - nutricao_geral
 
 5. Avalie a RELEVÂNCIA para nutrição (0-10)
 
-Responda APENAS no formato JSON:
+6. Adicione NOTAS relevantes sobre o documento
+
+**Responda APENAS no formato JSON:**
 {{
   "title": "título corrigido",
   "author": "autor corrigido",
   "evidence_level": "A/B/C/D",
-  "area": "área",
+  "thematic_area": "área",
   "relevance_score": 8,
   "notes": "observações sobre o documento"
 }}
@@ -86,111 +94,140 @@ Responda APENAS no formato JSON:
             result_text = response.text.strip()
             
             # Extrair JSON
-            import json
             import re
-            
-            # Tentar extrair JSON do texto
             json_match = re.search(r'\{.*\}', result_text, re.DOTALL)
+            
             if json_match:
                 ai_metadata = json.loads(json_match.group())
-                
-                logger.info("✓ Metadados melhorados com IA")
+                logger.debug(f"✓ Metadados extraídos da IA: {len(ai_metadata)} campos")
                 return ai_metadata
-            
-            logger.warning("⚠️ IA não retornou JSON válido")
-            return {}
-        
+            else:
+                logger.warning("⚠️ IA não retornou JSON válido")
+                return {}
+                
         except Exception as e:
             logger.error(f"❌ Erro na análise com IA: {e}")
             return {}
     
-    def improve_curation(self, filename: str) -> bool:
+    def curate_document_with_ai(self, pdf_path: str) -> bool:
         """
-        Melhora curadoria existente com IA
+        Cura um documento usando extração automática + IA
         
         Args:
-            filename: Nome do arquivo PDF
+            pdf_path: Caminho do PDF
         
         Returns:
-            True se melhorado com sucesso
+            True se curadoria bem-sucedida
         """
-        pdf_path = Path(config.DOCUMENTS_PATH) / filename
+        pdf_path = Path(pdf_path)
         
         if not pdf_path.exists():
-            logger.error(f"❌ Arquivo não encontrado: {filename}")
+            logger.error(f"❌ Arquivo não encontrado: {pdf_path}")
             return False
         
-        # Verificar se já está curado
-        if not self.curator.is_approved(filename):
-            logger.error(f"❌ Documento não está curado: {filename}")
+        try:
+            # 1. Extrair metadados básicos
+            logger.info(f"📋 Extraindo metadados básicos de {pdf_path.name}...")
+            basic_metadata = self.extractor.extract_from_pdf(str(pdf_path))
+            
+            # 2. Aprimorar com IA
+            logger.info("🤖 Aprimorando com IA...")
+            ai_improvements = self.analyze_document_with_ai(str(pdf_path), basic_metadata)
+            
+            # 3. Mesclar metadados
+            final_metadata = {**basic_metadata, **ai_improvements}
+            
+            # Normalizar campos obrigatórios
+            final_metadata['filename'] = pdf_path.name
+            final_metadata['title'] = final_metadata.get('title', pdf_path.stem)
+            final_metadata['author'] = final_metadata.get('author', 'Desconhecido')
+            final_metadata['year'] = str(final_metadata.get('year', 'N/A'))
+            final_metadata['evidence_level'] = final_metadata.get('evidence_level', 'D').upper()
+            final_metadata['thematic_area'] = final_metadata.get('thematic_area', 'nutricao_geral')
+            final_metadata['source_type'] = final_metadata.get('document_type', 'book')
+            final_metadata['language'] = final_metadata.get('language', 'pt')
+            
+            # Campos opcionais
+            final_metadata['relevance_score'] = final_metadata.get('relevance_score', 5)
+            final_metadata['notes'] = final_metadata.get('notes', 'Curadoria automática com IA')
+            final_metadata['curator'] = 'AdvancedCurator AI v2.0'
+            final_metadata['approval_date'] = __import__('datetime').datetime.now().isoformat()
+            
+            # 4. Salvar no DocumentCurator (CORREÇÃO AQUI!)
+            self.curator.approved_docs[pdf_path.name] = final_metadata
+            self.curator.save_metadata()
+            
+            logger.info(f"✅ Metadados aprimorados por IA para {pdf_path.name}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Erro na curadoria com IA: {e}")
+            import traceback
+            traceback.print_exc()
             return False
-        
-        logger.info(f"🔍 Melhorando curadoria: {filename}")
-        
-        # Extrair metadados atuais
-        current_metadata = self.curator.get_metadata(filename)
-        
-        # Analisar com IA
-        ai_improvements = self.analyze_document_with_ai(str(pdf_path), current_metadata)
-        
-        if not ai_improvements:
-            logger.warning("⚠️ Nenhuma melhoria da IA")
-            return False
-        
-        # Atualizar metadados
-        updated_metadata = {**current_metadata, **ai_improvements}
-        updated_metadata['curator'] = 'AI-Enhanced v1.0'
-        updated_metadata['ai_enhanced'] = True
-        
-        # Salvar
-        self.curator.approved_docs[filename] = updated_metadata
-        self.curator.save_metadata()
-        
-        logger.info(f"✅ Curadoria melhorada:")
-        logger.info(f"   Nível: {ai_improvements.get('evidence_level', 'N/A')}")
-        logger.info(f"   Área: {ai_improvements.get('area', 'N/A')}")
-        logger.info(f"   Relevância: {ai_improvements.get('relevance_score', 'N/A')}/10")
-        
-        return True
     
-    def improve_all(self) -> Dict:
+    def curate_batch_with_ai(
+        self,
+        pdf_paths: List[str],
+        progress_callback: Optional[Callable] = None
+    ) -> Dict:
         """
-        Melhora curadoria de todos os documentos
+        Cura múltiplos documentos em lote
+        
+        Args:
+            pdf_paths: Lista de caminhos de PDFs
+            progress_callback: Callback para progresso (current, total, filename)
         
         Returns:
-            Estatísticas
+            Dict com estatísticas
         """
-        approved = self.curator.get_approved_files()
-        
         results = {
-            'total': len(approved),
-            'improved': 0,
+            'total': len(pdf_paths),
+            'success': 0,
             'failed': 0,
-            'skipped': 0
+            'errors': []
         }
         
-        for i, filename in enumerate(approved, 1):
-            logger.info(f"\n[{i}/{results['total']}] Processando: {filename}")
+        for i, pdf_path in enumerate(pdf_paths, 1):
+            filename = Path(pdf_path).name
             
-            # Verificar se já foi melhorado
-            metadata = self.curator.get_metadata(filename)
-            if metadata.get('ai_enhanced'):
-                logger.info("⏭️ Já foi melhorado com IA")
-                results['skipped'] += 1
-                continue
+            if progress_callback:
+                progress_callback(i, results['total'], filename)
             
-            if self.improve_curation(filename):
-                results['improved'] += 1
-            else:
+            try:
+                success = self.curate_document_with_ai(pdf_path)
+                
+                if success:
+                    results['success'] += 1
+                else:
+                    results['failed'] += 1
+                    results['errors'].append(f"Falha ao curar: {filename}")
+                    
+            except Exception as e:
                 results['failed'] += 1
+                results['errors'].append(f"{filename}: {str(e)}")
+                logger.error(f"❌ Erro ao processar {filename}: {e}")
         
-        logger.info(f"\n✓ Melhorias concluídas:")
-        logger.info(f"   Total: {results['total']}")
-        logger.info(f"   Melhorados: {results['improved']}")
-        logger.info(f"   Falhas: {results['failed']}")
-        logger.info(f"   Ignorados: {results['skipped']}")
+        logger.info(f"✅ Curadoria em lote concluída: {results['success']} sucesso, {results['failed']} falhas")
         
         return results
+
+
+# ============================================================================
+# SINGLETON
+# ============================================================================
+
+_advanced_curator_instance = None
+
+def get_advanced_curator() -> AdvancedCurator:
+    """Retorna instância singleton do curador avançado"""
+    global _advanced_curator_instance
+    
+    if _advanced_curator_instance is None:
+        _advanced_curator_instance = AdvancedCurator()
+    
+    return _advanced_curator_instance
+
 
 # ============================================================================
 # CLI
@@ -199,14 +236,32 @@ Responda APENAS no formato JSON:
 if __name__ == "__main__":
     import sys
     
-    curator = AdvancedCurator()
+    curator = get_advanced_curator()
     
     if len(sys.argv) > 1:
-        if sys.argv[1] == '--all':
-            curator.improve_all()
+        if sys.argv[1] == "--batch":
+            # Curar todos os PDFs
+            from pathlib import Path
+            doc_path = Path(config.DOCUMENTS_PATH)
+            pdf_files = [str(f) for f in doc_path.glob("*.pdf")]
+            
+            results = curator.curate_batch_with_ai(pdf_files)
+            
+            print("\n" + "=" * 80)
+            print("CURADORIA EM LOTE CONCLUÍDA")
+            print("=" * 80)
+            print(f"Total: {results['total']}")
+            print(f"Sucesso: {results['success']}")
+            print(f"Falhas: {results['failed']}")
+            
+            if results['errors']:
+                print("\nErros:")
+                for error in results['errors']:
+                    print(f"  - {error}")
         else:
-            curator.improve_curation(sys.argv[1])
+            # Curar arquivo específico
+            curator.curate_document_with_ai(sys.argv[1])
     else:
         print("Uso:")
-        print("  python advanced_curator.py <arquivo.pdf>  # Melhorar um")
-        print("  python advanced_curator.py --all          # Melhorar todos")
+        print("  python advanced_curator.py arquivo.pdf   # Curar um")
+        print("  python advanced_curator.py --batch        # Curar todos")

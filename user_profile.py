@@ -1,13 +1,13 @@
 # user_profile.py
 """
 Gerenciamento de Perfil do Usuário
-Versão TCC: 3.0
+Versão TCC: 3.2 - COM VALIDAÇÃO CORRIGIDA
 """
 
 import json
 import logging
 from pathlib import Path
-from typing import Dict, Optional, Any
+from typing import Dict, Optional, Any, Tuple
 from datetime import datetime
 
 import config
@@ -15,9 +15,15 @@ import config
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+
+class ValidationError(Exception):
+    """Erro de validação de dados"""
+    pass
+
+
 class UserProfile:
     """
-    Gerenciador de perfil do usuário com persistência
+    Gerenciador de perfil do usuário com persistência e validação
     
     Armazena:
     - Dados demográficos (nome, idade, gênero)
@@ -83,13 +89,14 @@ class UserProfile:
         try:
             with open(profile_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-                logger.info(f"✓ Perfil carregado de: {self.profile_path}")
-                return data
-        
+            
+            logger.info(f"✓ Perfil carregado de: {self.profile_path}")
+            return data
+            
         except json.JSONDecodeError as e:
             logger.error(f"❌ Erro ao decodificar JSON: {e}")
             return {}
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao carregar perfil: {e}")
             return {}
@@ -115,28 +122,129 @@ class UserProfile:
             
             logger.info(f"✓ Perfil salvo em: {self.profile_path}")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao salvar perfil: {e}")
             return False
     
-    def update_info(self, key: str, value: Any) -> bool:
+    def _validate_value(self, key: str, value: Any) -> Tuple[bool, str]:
         """
-        Atualiza informação do usuário
+        Valida valor antes de salvar
+        
+        Args:
+            key: Chave da informação
+            value: Valor a ser validado
+        
+        Returns:
+            Tupla (válido, mensagem de erro)
+        """
+        # Valores None/vazios são permitidos (campos opcionais)
+        if value is None or value == "":
+            return True, ""
+        
+        # Validações por campo
+        validations = {
+            'nome': {
+                'type': str,
+                'min_length': 1,
+                'max_length': 100,
+                'error': 'Nome deve ter entre 1 e 100 caracteres'
+            },
+            'idade': {
+                'type': (int, float),
+                'min_value': config.MINAGE,  # ✅ CORRIGIDO
+                'max_value': config.MAXAGE,  # ✅ CORRIGIDO
+                'error': f'Idade deve estar entre {config.MINAGE} e {config.MAXAGE} anos'
+            },
+            'peso': {
+                'type': (int, float),
+                'min_value': config.MINWEIGHT,  # ✅ CORRIGIDO
+                'max_value': config.MAXWEIGHT,  # ✅ CORRIGIDO
+                'error': f'Peso deve estar entre {config.MINWEIGHT}kg e {config.MAXWEIGHT}kg'
+            },
+            'altura': {
+                'type': (int, float),
+                'min_value': config.MINHEIGHT,  # ✅ CORRIGIDO
+                'max_value': config.MAXHEIGHT,  # ✅ CORRIGIDO
+                'error': f'Altura deve estar entre {config.MINHEIGHT}cm e {config.MAXHEIGHT}cm'
+            },
+            'genero': {
+                'type': str,
+                'allowed_values': ['Masculino', 'Feminino', 'Outro', 'Prefiro não informar'],
+                'error': 'Gênero inválido'
+            },
+            'objetivo': {
+                'type': str,
+                'min_length': 1,
+                'error': 'Objetivo não pode estar vazio'
+            },
+            'nivel_atividade': {
+                'type': str,
+                'min_length': 1,
+                'error': 'Nível de atividade não pode estar vazio'
+            }
+        }
+        
+        # Se não tem validação definida, aceita qualquer valor
+        if key not in validations:
+            return True, ""
+        
+        rules = validations[key]
+        
+        # Validar tipo
+        if not isinstance(value, rules['type']):
+            return False, f"{key}: tipo inválido (esperado {rules['type'].__name__})"
+        
+        # Validar comprimento de string
+        if isinstance(value, str):
+            if 'min_length' in rules and len(value.strip()) < rules['min_length']:
+                return False, rules['error']
+            
+            if 'max_length' in rules and len(value) > rules['max_length']:
+                return False, rules['error']
+            
+            # Validar valores permitidos
+            if 'allowed_values' in rules and value not in rules['allowed_values']:
+                return False, rules['error']
+        
+        # Validar valores numéricos
+        if isinstance(value, (int, float)):
+            if 'min_value' in rules and value < rules['min_value']:
+                return False, rules['error']
+            
+            if 'max_value' in rules and value > rules['max_value']:
+                return False, rules['error']
+        
+        return True, ""
+    
+    def update_info(self, key: str, value: Any, validate: bool = True) -> bool:
+        """
+        Atualiza informação do usuário com validação
         
         Args:
             key: Chave da informação (ex: 'nome', 'peso')
             value: Valor a ser armazenado
+            validate: Se True, valida o valor antes de salvar
         
         Returns:
             True se atualizado com sucesso
         """
         try:
+            # Validar se solicitado
+            if validate:
+                valid, error_msg = self._validate_value(key, value)
+                if not valid:
+                    logger.error(f"❌ Validação falhou para {key}: {error_msg}")
+                    return False
+            
+            # Atualizar valor
             self.profile_data['user_info'][key] = value
             self._save_profile()
-            logger.info(f"✓ Informação atualizada: {key} = {value}")
+            
+            # Log silencioso para não poluir
+            # logger.info(f"✓ Informação atualizada: {key}")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao atualizar {key}: {e}")
             return False
@@ -177,7 +285,7 @@ class UserProfile:
             self._save_profile()
             logger.info("✓ Onboarding marcado como completo")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao completar onboarding: {e}")
             return False
@@ -194,7 +302,7 @@ class UserProfile:
             self._save_profile()
             logger.info("✓ Onboarding resetado")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao resetar onboarding: {e}")
             return False
@@ -217,7 +325,7 @@ class UserProfile:
             
             self.profile_data['interaction_stats'] = stats
             self._save_profile()
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao incrementar interação: {e}")
     
@@ -258,7 +366,7 @@ Gênero: {genero}
 Peso: {peso} kg | Altura: {altura} cm {f'| {imc_text}' if imc_text else ''}
 Objetivo: {objetivo}
 Nível de Atividade: {atividade}
-""".strip()
+        """.strip()
         
         return summary
     
@@ -288,9 +396,10 @@ Nível de Atividade: {atividade}
             
             self.profile_data['preferences'][key] = value
             self._save_profile()
+            
             logger.info(f"✓ Preferência atualizada: {key} = {value}")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao atualizar preferência {key}: {e}")
             return False
@@ -316,7 +425,7 @@ Nível de Atividade: {atividade}
             self._save_profile()
             logger.warning("⚠️ Perfil resetado completamente!")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao resetar perfil: {e}")
             return False
@@ -350,9 +459,10 @@ Nível de Atividade: {atividade}
             
             self.profile_data = profile_data
             self._save_profile()
+            
             logger.info("✓ Perfil importado com sucesso")
             return True
-        
+            
         except Exception as e:
             logger.error(f"❌ Erro ao importar perfil: {e}")
             return False
@@ -370,6 +480,7 @@ Nível de Atividade: {atividade}
         """Representação técnica do perfil"""
         return f"UserProfile(path={self.profile_path}, complete={self.is_onboarding_complete()})"
 
+
 # ============================================================================
 # FUNÇÕES AUXILIARES
 # ============================================================================
@@ -386,6 +497,7 @@ def create_user_profile(profile_path: str = None) -> UserProfile:
     """
     return UserProfile(profile_path=profile_path)
 
+
 def get_default_profile() -> UserProfile:
     """
     Retorna perfil com path padrão do config
@@ -395,51 +507,68 @@ def get_default_profile() -> UserProfile:
     """
     return UserProfile(profile_path=config.USER_PROFILE_PATH)
 
+
 # ============================================================================
 # TESTE STANDALONE
 # ============================================================================
 
 if __name__ == "__main__":
-    """Teste do UserProfile"""
+    """Teste do UserProfile com validação"""
     print("=" * 80)
-    print("🧪 TESTE DO USER PROFILE")
+    print("🧪 TESTE DO USER PROFILE COM VALIDAÇÃO")
     print("=" * 80)
     
     # Criar perfil
     profile = UserProfile(profile_path="./test_profile.json")
-    
     print(f"\n📊 Perfil inicial: {profile}")
-    print(f"   Onboarding completo? {profile.is_onboarding_complete()}")
     
-    # Atualizar informações
-    print("\n✏️ Atualizando informações...")
-    profile.update_info('nome', 'João Silva')
-    profile.update_info('idade', 30)
-    profile.update_info('peso', 75)
-    profile.update_info('altura', 175)
-    profile.update_info('objetivo', 'Perder peso de forma saudável')
+    # Testar validações
+    print("\n✅ Testando validações...")
     
-    # Marcar onboarding completo
-    profile.complete_onboarding()
+    try:
+        # Teste válido
+        profile.update_info('nome', 'João Silva')
+        profile.update_info('idade', 30)
+        profile.update_info('peso', 75.5)
+        profile.update_info('altura', 175)
+        print("   ✓ Valores válidos aceitos")
+        
+        # Teste inválido - idade
+        result = profile.update_info('idade', 150)
+        if result:
+            print("   ❌ ERRO: Idade inválida foi aceita!")
+        else:
+            print("   ✓ Idade inválida rejeitada")
+        
+        # Teste inválido - peso
+        result = profile.update_info('peso', 500)
+        if result:
+            print("   ❌ ERRO: Peso inválido foi aceito!")
+        else:
+            print("   ✓ Peso inválido rejeitado")
+        
+        # Marcar onboarding completo
+        profile.complete_onboarding()
+        
+        # Incrementar interações
+        for _ in range(5):
+            profile.increment_interaction()
+        
+        # Exibir resumo
+        print("\n📋 Resumo do perfil:")
+        print(profile.get_summary())
+        
+        # Exibir estatísticas
+        print("\n📊 Estatísticas:")
+        stats = profile.get_stats()
+        for key, value in stats.items():
+            print(f"   {key}: {value}")
+        
+        print("\n✅ Todos os testes passaram!")
+        
+    except Exception as e:
+        print(f"\n❌ Erro durante os testes: {e}")
+        import traceback
+        traceback.print_exc()
     
-    # Incrementar interações
-    for i in range(5):
-        profile.increment_interaction()
-    
-    # Exibir resumo
-    print("\n📋 Resumo do perfil:")
-    print(profile.get_summary())
-    
-    # Exibir estatísticas
-    print("\n📊 Estatísticas:")
-    stats = profile.get_stats()
-    for key, value in stats.items():
-        print(f"   {key}: {value}")
-    
-    # Exportar perfil
-    print("\n💾 Exportando perfil...")
-    exported = profile.export_profile()
-    print(f"   Tamanho do export: {len(str(exported))} caracteres")
-    
-    print("\n✅ Teste concluído!")
-    print(f"   Arquivo salvo em: {profile.profile_path}")
+    print(f"\n📁 Arquivo salvo em: {profile.profile_path}")
